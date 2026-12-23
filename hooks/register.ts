@@ -318,7 +318,7 @@ export function register(on: On): void {
     await journalAnswer($, verdict, asked, outcome.kind === 'compact-then-send' ? 'compact' : outcome.kind === 'allow' ? 'allow' : 'cancel')
     if (outcome.kind === 'allow') return send(promptNotes(session, peers, config, asked.at))
     // Compacting from this hook would run under the turn it holds, so the prompt is dropped first.
-    if (outcome.kind === 'compact-then-send') $.clock.after(0, () => compactThenSend($, e.text, outcome.resend))
+    if (outcome.kind === 'compact-then-send') $.clock.after(0, () => compactThenSend($, e, outcome.resend))
     return { drop: outcome.message }
   }).catch(($, e, next) => failOpen($, 'prompt.submit', next.error, () => next(e)))
 
@@ -788,9 +788,21 @@ async function compact($: Api): Promise<string | undefined> {
   }
 }
 
-/** Whether the prompt reads the same sent again by `$.prompt.submit`, which expands no image or @ mention. */
-function resendable(e: { readonly text: string; readonly attachments?: readonly unknown[] }): boolean {
-  return !e.attachments?.length && !/(?:^|\s)@\S/.test(e.text)
+type Typed = { readonly text: string; readonly attachments?: readonly unknown[]; readonly command?: { readonly name: string; readonly args: string } }
+
+/**
+ * Whether the prompt reads the same sent again: a mod's prompt expands no
+ * image or @ mention, and a slash command runs again only by the name Claude
+ * Code gives the hook.
+ */
+function resendable(e: Typed): boolean {
+  return !e.attachments?.length && !/(?:^|\s)@\S/.test(e.text) && (e.command !== undefined || !e.text.startsWith('/'))
+}
+
+/** Sends a prompt as the user typed it. Claude Code refuses a slash command as a prompt, so it runs as a command. */
+async function resend($: Api, typed: Typed): Promise<void> {
+  if (typed.command) await $.command.run({ command: typed.command.name, args: typed.command.args })
+  else await $.prompt.submit({ text: typed.text, asUser: true })
 }
 
 /**
@@ -798,22 +810,23 @@ function resendable(e: { readonly text: string; readonly attachments?: readonly 
  * dropped prompt back in the input box, before or after the first look, so it is taken back out
  * on both sides of the compaction. A prompt that can't be resent as typed stays there.
  */
-async function compactThenSend($: Api, text: string, resend: boolean): Promise<void> {
+async function compactThenSend($: Api, typed: Typed, sendAgain: boolean): Promise<void> {
+  const { text } = typed
   const takeBack = async () => {
     if ((await $.prompt.read()).text === text) await $.prompt.fill({ text: '' }).catch(() => undefined)
   }
-  if (resend) await takeBack()
+  if (sendAgain) await takeBack()
   // Sending at full size after a failed compaction is the one thing the user chose against.
   const failed = await compact($)
   if (failed !== undefined) {
-    if (resend) await putBack($, text)
+    if (sendAgain) await putBack($, text)
     $.ui.log(`could not compact (${failed}), so your prompt is back in the input box.`)
     return
   }
-  if (!resend) return
+  if (!sendAgain) return
   await takeBack()
   try {
-    await $.prompt.submit({ text, asUser: true })
+    await resend($, typed)
   } catch (error) {
     await putBack($, text)
     $.ui.log(`could not send your prompt (${String(error)}), so it is back in the input box.`)

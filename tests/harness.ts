@@ -31,6 +31,8 @@ export type WorldOptions = {
   onSpawn?: () => Promise<void>
   /** What `$.session.usage()` reports for the main context. */
   contextTokens?: number
+  /** `$.command.run()` rejects, as for a command only a person may run. */
+  commandFails?: boolean
   /** `$.agent.list()` fails, as on an engine error. */
   agentListFails?: boolean
 }
@@ -51,6 +53,8 @@ export type World = {
   /** The input box's text: what fills put there, or what a test says Claude Code put back. */
   draft: string
   submits: Array<Record<string, unknown>>
+  /** Slash commands the mod ran with `$.command.run`. */
+  commands: Array<{ command: string; args: string }>
   compactions: number
   ran: string[]
   setContext(tokens: number | undefined): void
@@ -82,6 +86,7 @@ export function world(on: On, options: WorldOptions = {}): World {
     fills: [],
     draft: '',
     submits: [],
+    commands: [],
     compactions: 0,
     ran: [],
     setContext(tokens) {
@@ -132,6 +137,13 @@ export function world(on: On, options: WorldOptions = {}): World {
   on('prompt.submit', ($, e) => {
     if (e.origin?.kind === 'plugin') w.submits.push(e as Record<string, unknown>)
     return { text: e.text, ...(e.context ? { context: e.context } : {}) }
+  })
+  on('command.run', ($, e) => {
+    if (e.origin?.kind === 'plugin') {
+      if (options.commandFails) throw new Error('only a person can run this command')
+      w.commands.push({ command: e.command, args: e.args })
+    }
+    return {}
   })
   on('session.start', () => ({ cwd: '/work' }))
   on('session.end', () => ({ sessionId: SESSION_ID }))

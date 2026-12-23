@@ -83,6 +83,40 @@ describe('heavy prompt', () => {
     expect(w.fills).toEqual([])
   })
 
+  const slash = (extra: Record<string, unknown> = {}) => ({ text: '/goal do 1 to 5', origin: { kind: 'composer' }, wait: false, ...extra }) as never
+  const GOAL = { command: { name: 'goal', args: 'do 1 to 5' } }
+
+  test('compact, then send runs a slash command again as a command, since Claude Code refuses it as a prompt', async ($, on) => {
+    const w = world(on, { answers: ['Compact, then send'], contextTokens: 520_000 })
+    await start($, w, true)
+    await $.prompt.submit(slash(GOAL))
+    w.draft = '/goal do 1 to 5'
+    await w.clock.settle()
+    expect(w.commands).toEqual([{ command: 'goal', args: 'do 1 to 5' }])
+    expect(w.submits).toEqual([])
+    expect(w.draft).toBe('')
+  })
+
+  test('a slash command that will not run for a plugin goes back in the input box', async ($, on) => {
+    const w = world(on, { answers: ['Compact, then send'], contextTokens: 520_000, commandFails: true })
+    await start($, w, true)
+    await $.prompt.submit(slash(GOAL))
+    await w.clock.settle()
+    expect(w.draft).toBe('/goal do 1 to 5')
+    expect(w.logs).toContainEqual(expect.stringMatching(/^could not send your prompt \(.+\), so it is back in the input box\.$/))
+  })
+
+  test('a slash command Claude Code does not name stays in the input box after compacting', async ($, on) => {
+    const w = world(on, { answers: ['Compact, then send'], contextTokens: 520_000 })
+    await start($, w, true)
+    const result = (await $.prompt.submit(slash())) as Record<string, unknown>
+    expect(result.drop).toMatch(/your prompt is back in the input box, to send once that finishes/)
+    await w.clock.settle()
+    expect(w.compactions).toBe(1)
+    expect(w.submits).toEqual([])
+    expect(w.commands).toEqual([])
+  })
+
   test('a compaction a hook vetoes puts the prompt back instead of sending it at full size', async ($, on) => {
     const w = world(on, { answers: ['Compact, then send'], contextTokens: 520_000, compactResult: () => ({ skip: 'a PreCompact hook blocked it' }) })
     await start($, w, true)

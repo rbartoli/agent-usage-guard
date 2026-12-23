@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **"Compact, then send" sends a slash command too.** Claude Code refuses a
+  prompt that starts with `/` from a mod, so after compacting, a prompt such as
+  `/goal do 1 to 5` went back in the input box. The guard now runs it as the
+  command it is, and puts it back only if Claude Code won't run it for a mod.
+
 ## 1.2.2 — 2026-12-23
 
 - **Behaviour change: the depth rule covers only agent-team teammates.**
