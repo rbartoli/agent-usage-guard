@@ -58,20 +58,23 @@ And it's not just me: [339 subagents from a single prompt](https://www.reddit.co
 | | New agents are refused once a window is this full | 95% | refuses |
 | | `ScheduleWakeup` and `CronCreate` are refused once a window is this full, so no turn starts itself into the limit | 95% | refuses |
 | | Each session is told once to finish its step and say what is left | 95% | adds a note to the next prompt |
-| | New agents need approval when the 5-hour window rises this fast | 20 points / 10 min | asks |
-| | New agents need approval when the 5-hour window's pace over the last 10 minutes would fill it within the hour, before it resets | at least 2 points over 2 min | asks |
+| | The 5-hour window rises this fast | 20 points / 10 min | shows in the status line and tells Claude once; refuses new agents when nobody can answer |
+| | The 5-hour window's pace over the last 10 minutes would fill it within the hour, before it resets | at least 2 points over 2 min | the same |
+| | The weekly window's pace since its reset would empty it a day or more early | from 20% used | shows in the status line when it runs out, and tells each session's Claude once a week |
 | Agents | Agents running at once, across every session on this machine | 4 | asks |
 | | Agents started or resumed per 10 minutes, across this machine | 12 | asks |
-| | Tokens processed by subagents per 10 minutes, across this machine; an approval lasts an hour | 10M | asks |
+| | Tokens processed by subagents per 10 minutes, across this machine, for Haiku agents, and for any agent while the session has no 5-hour percentage from the last 10 minutes (API keys never do); an approval lasts an hour | 10M | asks |
 | | A teammate, or an agent under one, may not start agents of its own; Claude Code's own nesting limit covers every other agent (see *Native limits still matter*) | depth 1 | refuses |
 | Context | Claude is told once to keep the turn bounded | 300k tokens | adds a note to the prompt |
 | | A prompt that would re-read this much context | 500k tokens | asks: compact then send, send anyway, or cancel |
 | | Tool calls per 10 minutes while a conversation or agent carries this much | 20 calls at 400k | asks: keep going, compact after this turn, or stop |
-| | A heavy session idle long enough for its prompt cache to expire | 150k tokens, 1 h idle | asks before re-writing the cache |
+| | A heavy session idle long enough for its prompt cache to expire | 150k tokens, 1 h idle | compacts, then sends your prompt |
 | Loops | The same tool call failing again and again, with no other call in between | 3 identical failures | refuses the identical retry |
 | | Refused agent calls within 10 minutes | 5 | pauses agent spawns for 10 min |
 
-Agents covers subagents, agent-team teammates, workflow agents, and finished subagents resumed with `SendMessage`. Haiku agents stay out of the running and starts limits, whether Claude asks for Haiku or the agent's own definition picks it; they still count toward the subagent token budget and every plan-window rule. Each tool call is judged on the context of the loop that makes it, so a small subagent never inherits the main conversation's size.
+Agents covers subagents, agent-team teammates, workflow agents, and finished subagents resumed with `SendMessage`. Haiku agents stay out of the running and starts limits, whether Claude asks for Haiku or the agent's own definition picks it; they still count toward the subagent token budget and every plan-window rule.
+
+**Pace is told, not asked.** A question about a fast burn held every agent until its answer, and over 30 days of my own use I allowed 26 of 27, so now it is a line you see and a note Claude reads: start no more agents than the task needs, run them on a smaller model where it allows, and tell the user. The weekly line names the day: `week runs out Mon 21:05 at this pace (40% used, resets Fri 12:00)`. In the three weeks I locked out, it would have shown three to four days ahead. A light start of the week looks calmer than it is, and a sprint you planned looks worse; `AGENT_GUARD_WEEKLY_PACE_PERCENT=101` turns it off. Each tool call is judged on the context of the loop that makes it, so a small subagent never inherits the main conversation's size.
 
 **When it asks.** The question appears in Claude Code's own dialog, the one Claude uses to ask you something, and the call waits for your answer. Agents started in parallel while it is open are held back, and Claude starts them again once you answer. If you allow it, that condition stays allowed for a while: a plan window until it resets, a heavy context until it shrinks (for tool calls, an hour at most), the agent counts for 10 minutes. If you decline or dismiss the question, or it closes without an answer for any other reason, Claude is told not to start agents for the next 10 minutes (`AGENT_GUARD_WINDOW_SECONDS`), and is not asked again in that time. Typed words reach Claude, so you can answer "use haiku agents instead".
 
@@ -81,9 +84,9 @@ Agents covers subagents, agent-team teammates, workflow agents, and finished sub
 
 **What it leaves alone.** It never holds a background task's notification or another session's message, because that would lose the result. It no longer blocks prompts after a usage limit: since v2.1.234, Claude Code waits at a limit and continues at reset on its own (`autoContinueAtUsageLimit`). The guard's job is to keep you from reaching the limit, and its journal counts the lockouts it did not prevent. Near the limit it only adds a note: from 95%, each session's next prompt tells Claude to finish the step in progress, start nothing large, and end the turn with what is done and what is left, so a lockout finds every session at a clean stop.
 
-**Idle compaction.** Since v2.1.299, Claude Code compacts a conversation of 200k tokens or more that sits idle for about 54 minutes, before its one-hour prompt cache expires (`idleCompaction`, on by default). The guard reads the compacted size, so it does not ask about that session. Since v2.1.314 it also runs in VS Code and Claude Desktop's Code tab, for subscribers with telemetry turned off, and on Bedrock, Vertex, Foundry and LLM gateways once the one-hour prompt cache is on. Its dormant question covers what idle compaction leaves out: conversations from 150k to 200k tokens, `claude -p` and SDK sessions, a machine that was asleep at the 54-minute mark, and setups with idle compaction or auto-compaction turned off.
+**Idle compaction.** Since v2.1.299, Claude Code compacts a conversation of 200k tokens or more that sits idle for about 54 minutes, before its one-hour prompt cache expires (`idleCompaction`, on by default). The guard reads the compacted size, so it does not ask about that session. Since v2.1.314 it also runs in VS Code and Claude Desktop's Code tab, for subscribers with telemetry turned off, and on Bedrock, Vertex, Foundry and LLM gateways once the one-hour prompt cache is on. Its dormant rule covers what idle compaction leaves out: conversations from 150k to 200k tokens, a machine that was asleep at the 54-minute mark, and setups with idle compaction or auto-compaction turned off. In those it compacts when you send the next prompt, then sends that prompt. To send one at full size, run `/agent-guard allow context` first; to be asked each time, set `AGENT_GUARD_DORMANT_ASK=1`. If compacting fails, your prompt is back in the input box and the next one asks. In `claude -p` and SDK sessions it compacts nothing and holds the prompt past the machine-wide cap instead.
 
-**Claude Code's own resume warning.** Since v2.1.304, on Pro and Max plans, Claude Code warns before resuming an inactive conversation, or sending to one whose cache went cold while idle, when that would use a noticeable share of your 5-hour limit: you resume anyway or start a new conversation. It shows only from a minimum share, which Anthropic sets per plan and model, so for most models it shows only on very large conversations. The guard's dormant question asks from 150k tokens, so it still covers most cold resumes, and on the largest you may see both.
+**Claude Code's own resume warning.** Since v2.1.304, on Pro and Max plans, Claude Code warns before resuming an inactive conversation, or sending to one whose cache went cold while idle, when that would use a noticeable share of your 5-hour limit: you resume anyway or start a new conversation. It shows only from a minimum share, which Anthropic sets per plan and model, so for most models it shows only on very large conversations. The guard's dormant rule starts at 150k tokens, so it still covers most cold resumes, and on the largest you may see the warning too.
 
 ## Commands
 
@@ -127,7 +130,7 @@ Mods run in `claude` in a terminal, in the Desktop app's Code tab, in `claude -p
 /agent-guard report 30
 ```
 
-The report counts usage-limit lockouts (each locked window once), plan-window threshold crossings, wind-down notes, and every question and refusal by rule, with what you answered. It reads every session's journal on this machine and never leaves it. Set `AGENT_GUARD_JOURNAL=0` to stop recording.
+The report counts usage-limit lockouts (each locked window once), plan-window threshold crossings, wind-down and pace notes, dormant sessions compacted, and every question and refusal by rule, with what you answered. It reads every session's journal on this machine and never leaves it. Set `AGENT_GUARD_JOURNAL=0` to stop recording.
 
 ## Security and privacy
 
@@ -135,8 +138,8 @@ A mod runs inside Claude Code with your permissions; read [what a mod can reach]
 
 - It makes no network requests and starts no processes. The only file it reads is its own `plugin.json`, for the version `/agent-guard status` shows.
 - It decides only what the rules above describe: whether an agent starts, a prompt is sent, or a tool call runs. It asks you whenever you can answer, and gives the reason when it refuses. It reads permission modes but never changes them, and it writes no settings.
-- The only prompt it submits is your own. After "Compact, then send", it takes the prompt you typed out of the input box and sends it unchanged once compaction finishes, or puts it back if compaction fails. A prompt with an image or an @ mention stays in the input box for you to send, since a resend would drop them.
-- Its prompt hook passes your prompt on unchanged, adds a one-time note for Claude when the context passes 300k or a plan window reaches 95%, or holds the prompt to ask you first (when nobody can answer, it says why instead). Its `SessionStart` hook changes nothing.
+- The only prompt it submits is your own. After "Compact, then send", or when it compacts a dormant session, it takes the prompt you typed out of the input box and sends it unchanged once compaction finishes, a slash command as that command, or puts it back if compaction fails or the session changed. Where the input box can't take it back, the conversation shows it. A prompt with an image or an @ mention stays in the input box for you to send, since a resend would drop them.
+- Its prompt hook passes your prompt on unchanged, adds a one-time note for Claude when the context passes 300k, a plan window reaches 95%, or the 5-hour or weekly pace runs out early, or holds the prompt to compact or to ask you first (when nobody can answer, it says why instead). The notes on pace may also follow the result of the call that starts an agent. Its `SessionStart` hook changes nothing.
 - It keeps its state in the mod store, a JSON file under `~/.claude/plugins/store/`. Each session writes its own counts (running agents, recent starts and dormant resumes, subagent tokens per minute, its latest 5-hour reading), when it was last active (kept 30 days, so a resumed session knows how long it sat idle), and its journal rows (time, a session-id prefix, rule, tool name, context bucket such as `400-500k`, plan window and percentage, refusal number, and your answer). Each record is stored under the session's full id, which is also the name of that session's transcript file. If the store stops saving, such as when it is full, the status line says so: other sessions then stop counting this one.
 - It never stores prompt text, tool inputs, error text or model output. When a turn ends on an API error, it reads the conversation's last message, the error Claude Code showed, to tell a usage-limit lockout from other failures. A tool call is reduced to a 13-character fingerprint. Agent names stay in memory and are never written.
 - Journal days older than 90 days are deleted (`AGENT_GUARD_JOURNAL_DAYS`).
@@ -157,17 +160,19 @@ Set these as environment variables, or under `env` in `~/.claude/settings.json`.
 | `AGENT_GUARD_WINDOW_SECONDS` | Rolling window for budgets, burn and refusals (`600`) |
 | `AGENT_GUARD_AGENT_MAX` | Agents running at once on this machine (`4`) |
 | `AGENT_GUARD_ROLLING_MAX` | Agent starts and resumes per window on this machine (`12`) |
-| `AGENT_GUARD_AGENT_TOKENS_MAX` | Subagent tokens per window on this machine (`10000000`) |
+| `AGENT_GUARD_AGENT_TOKENS_MAX` | Subagent tokens per window on this machine, for Haiku agents, and for any agent while the 5-hour percentage isn't known (`10000000`) |
 | `AGENT_GUARD_DEPTH_MAX` | Agent layers below the main conversation for a teammate and the agents under it (`1`: a teammate starts none) |
 | `AGENT_GUARD_LIMIT_ASK_PERCENT` | Plan-window percentage from which new agents ask (`80`) |
 | `AGENT_GUARD_LIMIT_DENY_PERCENT` | Plan-window percentage from which new agents, wakeups and scheduled jobs are refused and each session is told to wind down (`95`) |
-| `AGENT_GUARD_BURN_PERCENT` | 5-hour-window points per window that make new agents ask (`20`) |
+| `AGENT_GUARD_BURN_PERCENT` | 5-hour-window points per window that count as a fast burn (`20`) |
+| `AGENT_GUARD_WEEKLY_PACE_PERCENT` | Weekly percentage from which a pace that runs out a day or more early is pointed out (`20`; `101` turns it off) |
 | `AGENT_GUARD_CONTEXT_WARN` | Context at which Claude is told once to keep the turn bounded (`300000`) |
 | `AGENT_GUARD_CONTEXT_HARD` | Context at which a prompt asks before it is sent (`500000`) |
 | `AGENT_GUARD_TOOL_CONTEXT` | Context above which tool calls count against the tool budget (`400000`) |
 | `AGENT_GUARD_TOOL_MAX` | Tool calls per window above that context (`20`) |
 | `AGENT_GUARD_DORMANT_SECONDS` | Idle time after which a heavy session's cache counts as expired (`3600`) |
 | `AGENT_GUARD_DORMANT_CONTEXT` | Context at which an idle session counts as heavy (`150000`) |
+| `AGENT_GUARD_DORMANT_ASK` | `1` asks before a heavy idle session's next prompt instead of compacting it (`0`) |
 | `AGENT_GUARD_DORMANT_MAX` | Heavy dormant resumes per window on this machine when nobody can be asked (`1`) |
 | `AGENT_GUARD_TOOL_FAILURE_MAX` | Identical failures before the identical retry is refused (`3`) |
 | `AGENT_GUARD_FUSE_MAX` | Refused agent calls per fuse period that pause spawns (`5`) |

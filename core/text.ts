@@ -37,6 +37,13 @@ export function shortClock(ms: number): string {
   return clock(ms).slice(0, 5)
 }
 
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
+
+/** Local weekday and time, `Mon 21:05`, for a time within the week. */
+export function dayClock(ms: number): string {
+  return `${WEEKDAYS[new Date(ms).getDay()]} ${shortClock(ms)}`
+}
+
 /** `45 s`, `12 min`, `2 h 5 min`. */
 export function duration(ms: number): string {
   const seconds = Math.round(ms / 1000)

@@ -1,10 +1,11 @@
 // What the user sees without asking: one status line while something needs
 // attention, and the `/agent-guard` command's text.
 
-import { highestLimit } from './agents.ts'
+import { burnDetail, burnEnds, highestLimit } from './agents.ts'
 import type { Config } from './config.ts'
+import { weeklyPace } from './pace.ts'
 import { MAIN, type PeerRecord, type Scope, type SessionState, countOnMachine, runningAgents } from './state.ts'
-import { count, duration, shortClock, tokens, windowName } from './text.ts'
+import { count, dayClock, duration, shortClock, tokens, windowName } from './text.ts'
 
 /** The line under the prompt, or undefined when there is nothing to say. */
 export function statusLine(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number): string | undefined {
@@ -16,6 +17,10 @@ export function statusLine(state: SessionState, peers: readonly PeerRecord[], co
   } else if (limit && limit.percent >= config.limitAskPercent) {
     parts.push(`${windowName(limit.kind)} window ${limit.percent}%: new agents need approval`)
   }
+  const burning = burnDetail(state, peers, config, now)
+  if (burning) parts.push(burning)
+  const pace = weeklyPace(state, config, now)
+  if (pace) parts.push(`week runs out ${dayClock(pace.fullAt)} at this pace (${pace.percent}% used, resets ${dayClock(pace.resetsAt)})`)
   const context = state.loops[MAIN]?.context
   if (context !== undefined && context >= config.contextHard) {
     parts.push(`context ${tokens(context)}: /compact recommended`)
@@ -75,7 +80,7 @@ export function bandExpiry(state: SessionState, peers: readonly PeerRecord[], co
 /** When the line changes with no event to redraw it: an allow or the fuse ends, or the most-used plan window resets. */
 export function statusLineExpiry(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number): number | undefined {
   if (!config.enabled) return undefined
-  const times = [state.override?.until, state.fuseUntil, highestLimit(state, peers, now)?.resetsAt]
+  const times = [...burnEnds(state, peers, config, now), state.override?.until, state.fuseUntil, highestLimit(state, peers, now)?.resetsAt, weeklyPace(state, config, now)?.fullAt]
   const later = times.filter((t): t is number => t !== undefined && t > now)
   return later.length > 0 ? Math.min(...later) : undefined
 }

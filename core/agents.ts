@@ -160,7 +160,13 @@ function agentTrips(
     })
   }
 
-  const processed = tokensWithin(state.agentTokens, now, window) + peers.reduce((sum, p) => sum + tokensWithin(p.agentTokens, now, window), 0)
+  // Where this session's plan reports its percentage, burn and the plan windows
+  // judge the spend: a token count can't tell how large the plan's window is.
+  // Haiku agents keep the count, as nothing else holds a run of them below 80%.
+  const planKnown = state.limits.five_hour !== undefined && fiveHourReading(state, peers, now, window) !== undefined
+  const processed = planKnown && !cheap
+    ? 0
+    : tokensWithin(state.agentTokens, now, window) + peers.reduce((sum, p) => sum + tokensWithin(p.agentTokens, now, window), 0)
   if (processed >= config.agentTokensMax) {
     trips.push({
       rule: 'agent-tokens',
@@ -171,22 +177,9 @@ function agentTrips(
     })
   }
 
-  const burned = burn(state, peers, now, window)
-  if (burned && burned.points >= config.burnPercent) {
-    trips.push({
-      rule: 'burn',
-      detail: `the 5-hour window rose ${burned.points} points in the last ${span} (now ${burned.percent}%)`,
-      leaseKey: 'burn',
-      lease,
-    })
-  } else if (burned?.fullAt !== undefined && burned.resetsAt !== undefined) {
-    trips.push({
-      rule: 'burn',
-      detail: `at this pace the 5-hour window fills by ${shortClock(burned.fullAt)}, before it resets at ${shortClock(burned.resetsAt)} (now ${burned.percent}%)`,
-      leaseKey: 'burn',
-      lease,
-    })
-  }
+  // Someone at the keyboard sees a fast burn in the status line instead (`burnDetail`).
+  const burning = state.canAsk ? undefined : burnDetail(state, peers, config, now)
+  if (burning) trips.push({ rule: 'burn', detail: burning, leaseKey: 'burn', lease })
 
   if (limit && limit.percent >= config.limitAskPercent) {
     trips.push({
@@ -242,6 +235,48 @@ export function limitDetail(limit: LimitReading): string {
   return `the ${windowName(limit.kind)} window is ${limit.percent}% used${reset}`
 }
 
+/** The freshest 5-hour reading on this machine, if it is of the current window and from within `windowMs`. */
+function fiveHourReading(state: SessionState, peers: readonly PeerRecord[], now: number, windowMs: number): LimitReading | undefined {
+  const readings = [state.limits.five_hour, ...peers.map((p) => p.limit)].filter(
+    (r): r is LimitReading => r?.kind === 'five_hour' && now - r.at < windowMs && (r.resetsAt === undefined || r.resetsAt > now),
+  )
+  return readings.length === 0 ? undefined : readings.reduce((a, b) => (b.at > a.at ? b : a))
+}
+
+/** What to say while the 5-hour window burns fast, or undefined while it doesn't. */
+export function burnDetail(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number): string | undefined {
+  const burned = burn(state, peers, now, config.windowMs)
+  if (!burned) return undefined
+  if (burned.points >= config.burnPercent) {
+    return `the 5-hour window rose ${burned.points} points in the last ${duration(config.windowMs)} (now ${burned.percent}%)`
+  }
+  if (burned.fullAt === undefined || burned.resetsAt === undefined) return undefined
+  return `at this pace the 5-hour window fills by ${shortClock(burned.fullAt)}, before it resets at ${shortClock(burned.resetsAt)} (now ${burned.percent}%)`
+}
+
+/** The times at which a burn shown now may be over: a reading ages out, the window resets, or the forecast comes due. */
+export function burnEnds(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number): number[] {
+  const burned = burn(state, peers, now, config.windowMs)
+  if (!burned) return []
+  const readings = [...state.limitHistory, ...peers.flatMap((p) => (p.limit ? [p.limit] : []))]
+  return [...readings.map((r) => r.at + config.windowMs), burned.resetsAt, burned.fullAt].filter((t) => t !== undefined)
+}
+
+/**
+ * Tells Claude once per session and 5-hour window that it burns fast, where
+ * someone could be asked. A question held every agent until its answer, and
+ * the answer was nearly always yes; where nobody can answer, the gate refuses.
+ */
+export function burnNote(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number): string | undefined {
+  if (!config.enabled || !state.canAsk || overrideCovers(state, now, 'agents')) return undefined
+  const detail = burnDetail(state, peers, config, now)
+  if (!detail) return undefined
+  const resetsAt = fiveHourReading(state, peers, now, config.windowMs)?.resetsAt ?? 0
+  if (state.burnedFor === resetsAt) return undefined
+  state.burnedFor = resetsAt
+  return `${SIGNATURE}: ${detail}. Start no more agents than the task needs, run them on a smaller model where it allows, and tell the user the window may run out.`
+}
+
 /** A rise shorter or smaller than this is too coarse to project a pace from: readings move in steps. */
 const PACE_MIN_MS = 2 * 60_000
 const PACE_MIN_POINTS = 2
@@ -269,7 +304,7 @@ function burn(
     (best, r) => (r && (!best || r.at > best.at) ? r : best),
     undefined,
   )
-  if (!current) return undefined
+  if (!current || (current.resetsAt !== undefined && current.resetsAt <= now)) return undefined
   const sameWindow = [...state.limitHistory, ...peerReadings].filter(
     (r) => r.kind === 'five_hour' && r.resetsAt === current.resetsAt && now - r.at < windowMs,
   )
@@ -282,7 +317,7 @@ function burn(
   let fullAt: number | undefined
   if (span >= PACE_MIN_MS && rise >= PACE_MIN_POINTS && current.resetsAt !== undefined) {
     const at = current.at + ((100 - current.percent) * span) / rise
-    if (at < current.resetsAt && at - now <= PACE_HORIZON_MS) fullAt = at
+    if (at > now && at < current.resetsAt && at - now <= PACE_HORIZON_MS) fullAt = at
   }
   return { points, percent: current.percent, ...(current.resetsAt === undefined ? {} : { resetsAt: current.resetsAt }), ...(fullAt === undefined ? {} : { fullAt }) }
 }

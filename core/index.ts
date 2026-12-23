@@ -26,10 +26,12 @@ export {
   reserveStart,
 } from './observe.ts'
 export {
+  type CompactThenSend,
   type PromptOutcome,
   type PromptRequest,
   type PromptSource,
   markerScope,
+  agentNotes,
   promptGate,
   promptNotes,
   resolvePromptAsk,

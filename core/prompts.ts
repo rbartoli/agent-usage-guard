@@ -4,10 +4,11 @@
 // It never holds a prompt over plan limits either; Claude Code waits at a limit
 // and resumes on its own.
 
-import { highestLimit, limitDetail } from './agents.ts'
+import { burnNote, highestLimit, limitDetail } from './agents.ts'
 import type { Config } from './config.ts'
 import { MAIN, type PeerRecord, type Scope, type SessionState, countOnMachine, overrideCovers } from './state.ts'
-import { count, duration, sentence, tokens } from './text.ts'
+import { weeklyPace } from './pace.ts'
+import { count, dayClock, duration, sentence, tokens } from './text.ts'
 import { ALLOW, type Allow, type Ask, type Drop, type Rule, SIGNATURE, type Verdict } from './verdict.ts'
 
 /** Who a prompt came from, as far as the guard cares. */
@@ -18,6 +19,12 @@ export type PromptRequest = {
   text: string
   /** Time since the session's last model response, when known. */
   idleMs?: number
+  /** The harness says the prompt cache is still warm, so idle time doesn't matter. */
+  cacheWarm?: boolean
+  /** Typed while a turn runs, when nothing can compact; it joins a conversation in use. */
+  midTurn?: boolean
+  /** False for a prompt that sending it again would change. */
+  resendable: boolean
 }
 
 const PROMPT_COMPACT = 'Compact, then send'
@@ -44,7 +51,7 @@ export function promptGate(
   config: Config,
   now: number,
   request: PromptRequest,
-): Verdict {
+): Verdict | CompactThenSend {
   if (!config.enabled || request.source === 'other') return ALLOW
   const context = state.loops[MAIN]?.context
   if (context === undefined || overrideCovers(state, now, 'context')) return withNotes(state, peers, config, now, context)
@@ -58,10 +65,14 @@ export function promptGate(
     return drop('prompt-context', `${detail}. Compact the session first, or raise AGENT_GUARD_CONTEXT_HARD.`)
   }
 
-  const idle = request.idleMs
-  if (idle !== undefined && idle >= config.dormantMs && context >= config.dormantContext) {
+  const idle = request.midTurn ? undefined : request.idleMs
+  if (idle !== undefined && idle >= config.dormantMs && request.cacheWarm !== true && context >= config.dormantContext) {
     const detail = `this session was idle for ${duration(idle)}, so its prompt cache has likely expired and this request re-writes about ${tokens(context)} tokens`
     if (state.canAsk && request.source === 'user') {
+      if (!config.dormantAsk && state.compactFailed !== true) {
+        const first = compactFirst('dormant', detail, request.resendable)
+        return { ...first, message: `${first.message} To send a prompt at full size instead, run /agent-guard allow context first.` }
+      }
       return promptAsk('dormant', `${sentence(detail)}. Send this prompt?`, detail)
     }
     const recent = countOnMachine(state, peers, 'dormantResumes', now, config.windowMs)
@@ -76,7 +87,7 @@ export function promptGate(
   return withNotes(state, peers, config, now, context)
 }
 
-/** The user chose to compact first: drop the prompt, compact, then send it, or leave it in the input box when `resend` is false. */
+/** Compact first, by the user's choice or the dormant rule: drop the prompt, compact, then send it, or leave it in the input box when `resend` is false. */
 export type CompactThenSend = { kind: 'compact-then-send'; rule: Rule; message: string; resend: boolean }
 
 export type PromptOutcome = Allow | Drop | CompactThenSend
@@ -87,17 +98,19 @@ export type PromptOutcome = Allow | Drop | CompactThenSend
  */
 export function resolvePromptAsk(state: SessionState, ask: Ask, answer: string | undefined, resendable: boolean): PromptOutcome {
   const trip = ask.trips[0]!
-  if (answer === PROMPT_COMPACT) {
-    const then = resendable
-      ? 'your prompt is sent once that finishes'
-      : 'your prompt is back in the input box, to send once that finishes, as sending it for you would drop its images and @ mentions'
-    return { kind: 'compact-then-send', rule: trip.rule, message: `${SIGNATURE}: compacting first, because ${trip.detail}; ${then}.`, resend: resendable }
-  }
+  if (answer === PROMPT_COMPACT) return compactFirst(trip.rule, trip.detail, resendable)
   if (answer === PROMPT_SEND) {
     if (trip.rule === 'prompt-context') state.leases['prompt-context'] = Number.MAX_SAFE_INTEGER
     return ALLOW
   }
   return drop(trip.rule, 'cancelled; your prompt is back in the input box.')
+}
+
+function compactFirst(rule: Rule, detail: string, resendable: boolean): CompactThenSend {
+  const then = resendable
+    ? 'your prompt is sent once that finishes'
+    : 'your prompt is back in the input box, to send once that finishes, as sending it for you would drop its images and @ mentions'
+  return { kind: 'compact-then-send', rule, message: `${SIGNATURE}: compacting first, because ${detail}; ${then}.`, resend: resendable }
 }
 
 function promptAsk(rule: 'prompt-context' | 'dormant', question: string, detail: string): Ask {
@@ -121,9 +134,30 @@ export function promptNotes(state: SessionState, peers: readonly PeerRecord[], c
   return verdict.kind === 'allow' ? verdict.note : undefined
 }
 
+/**
+ * The notes on pace Claude has not had yet, for the result of a call that
+ * started an agent: a prompt the guard sends itself after a compaction carries none.
+ */
+export function agentNotes(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number): string | undefined {
+  const notes = [burnNote(state, peers, config, now), paceNote(state, config, now)].filter((n) => n !== undefined)
+  return notes.length === 0 ? undefined : notes.join('\n')
+}
+
 function withNotes(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number, context: number | undefined): Verdict {
-  const notes = [contextWarning(state, config, context), windDown(state, peers, config, now)].filter((n) => n !== undefined)
+  const notes = [contextWarning(state, config, context), windDown(state, peers, config, now), burnNote(state, peers, config, now), paceNote(state, config, now)].filter((n) => n !== undefined)
   return notes.length === 0 ? ALLOW : { kind: 'allow', note: notes.join('\n') }
+}
+
+/**
+ * Tells Claude once per session and week that the weekly window runs out days
+ * early at this pace. A question would come once and be waved through; a note
+ * changes what the session's agents cost.
+ */
+function paceNote(state: SessionState, config: Config, now: number): string | undefined {
+  const pace = weeklyPace(state, config, now)
+  if (!pace || state.pacedFor === pace.resetsAt) return undefined
+  state.pacedFor = pace.resetsAt
+  return `${SIGNATURE}: the weekly window is ${pace.percent}% used and at this pace runs out ${dayClock(pace.fullAt)}, before it resets ${dayClock(pace.resetsAt)}. Until it resets, run subagents on a smaller model where the task allows, keep fan-outs small, and tell the user before a large one.`
 }
 
 /** Tells Claude once, when the context first crosses the warning threshold. */

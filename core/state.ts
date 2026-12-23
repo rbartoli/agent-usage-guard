@@ -83,9 +83,15 @@ export type SessionState = {
   warned: boolean
   /** Claude was told to wind down, and a plan window is still past the refusal threshold. */
   windDown: boolean
+  /** The weekly reset Claude was last told the pace runs out before, so each session hears it once a week. */
+  pacedFor?: number
+  /** The reset time of the 5-hour window Claude was last told is burning fast, so each session hears it once a window. */
+  burnedFor?: number
   /** A Stop hook reopened the current turn, so "end the turn" cannot clear a block. */
   reopened: boolean
   dormantResumes: number[]
+  /** Compacting a dormant session failed, so its next prompt asks instead: it must stay possible to send one. */
+  compactFailed?: boolean
 }
 
 /** What one session publishes for the others: counts, never content. */
