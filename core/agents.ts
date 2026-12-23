@@ -160,9 +160,11 @@ function agentTrips(
     })
   }
 
-  // Where the plan's own percentage is known, burn and the plan windows judge
-  // the spend: a token count can't tell how large the plan's window is.
-  const processed = fiveHourReading(state, peers, now, window)
+  // Where this session's plan reports its percentage, burn and the plan windows
+  // judge the spend: a token count can't tell how large the plan's window is.
+  // Haiku agents keep the count, as nothing else holds a run of them below 80%.
+  const planKnown = state.limits.five_hour !== undefined && fiveHourReading(state, peers, now, window) !== undefined
+  const processed = planKnown && !cheap
     ? 0
     : tokensWithin(state.agentTokens, now, window) + peers.reduce((sum, p) => sum + tokensWithin(p.agentTokens, now, window), 0)
   if (processed >= config.agentTokensMax) {
@@ -252,6 +254,14 @@ export function burnDetail(state: SessionState, peers: readonly PeerRecord[], co
   return `at this pace the 5-hour window fills by ${shortClock(burned.fullAt)}, before it resets at ${shortClock(burned.resetsAt)} (now ${burned.percent}%)`
 }
 
+/** The times at which a burn shown now may be over: a reading ages out, the window resets, or the forecast comes due. */
+export function burnEnds(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number): number[] {
+  const burned = burn(state, peers, now, config.windowMs)
+  if (!burned) return []
+  const readings = [...state.limitHistory, ...peers.flatMap((p) => (p.limit ? [p.limit] : []))]
+  return [...readings.map((r) => r.at + config.windowMs), burned.resetsAt, burned.fullAt].filter((t) => t !== undefined)
+}
+
 /**
  * Tells Claude once per session and 5-hour window that it burns fast, where
  * someone could be asked. A question held every agent until its answer, and
@@ -294,7 +304,7 @@ function burn(
     (best, r) => (r && (!best || r.at > best.at) ? r : best),
     undefined,
   )
-  if (!current) return undefined
+  if (!current || (current.resetsAt !== undefined && current.resetsAt <= now)) return undefined
   const sameWindow = [...state.limitHistory, ...peerReadings].filter(
     (r) => r.kind === 'five_hour' && r.resetsAt === current.resetsAt && now - r.at < windowMs,
   )
@@ -307,7 +317,7 @@ function burn(
   let fullAt: number | undefined
   if (span >= PACE_MIN_MS && rise >= PACE_MIN_POINTS && current.resetsAt !== undefined) {
     const at = current.at + ((100 - current.percent) * span) / rise
-    if (at < current.resetsAt && at - now <= PACE_HORIZON_MS) fullAt = at
+    if (at > now && at < current.resetsAt && at - now <= PACE_HORIZON_MS) fullAt = at
   }
   return { points, percent: current.percent, ...(current.resetsAt === undefined ? {} : { resetsAt: current.resetsAt }), ...(fullAt === undefined ? {} : { fullAt }) }
 }

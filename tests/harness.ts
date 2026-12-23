@@ -24,7 +24,9 @@ export type WorldOptions = {
   /** Claude Code's answer to a tool call the test fires; a promise keeps the call running. */
   toolResult?: (e: ToolEvent) => Record<string, unknown> | Promise<Record<string, unknown>>
   /** What `$.session.compact()` answers, such as `{ skip }` when a hook vetoes it. */
-  compactResult?: () => Record<string, unknown>
+  compactResult?: () => Record<string, unknown> | Promise<Record<string, unknown>>
+  /** Why Claude Code or another hook drops a prompt that got past the guard; undefined lets it in. */
+  submitDrop?: (text: string) => string | undefined
   /** The model a spawn reports it runs on when the call names none, as an agent's own definition picks. */
   spawnModel?: string
   /** Runs inside every agent spawn before it answers, so a test can hold one while it starts. */
@@ -118,9 +120,9 @@ export function world(on: On, options: WorldOptions = {}): World {
   on('session.usage', () => ({
     value: { startedAt: T0, context: { window: 1_000_000, ...(contextTokens === undefined ? {} : { tokens: contextTokens }) }, rateLimits: [], ...(options.cacheWarm === undefined ? {} : { promptCache: { isWarm: options.cacheWarm, ttl: '1h' } }) },
   }))
-  on('session.compact', () => {
+  on('session.compact', async () => {
     w.compactions += 1
-    return (options.compactResult?.() ?? { messages: [{ role: 'user', text: 'summary', toolUses: [] }], tokensBefore: 0, tokensAfter: 0 }) as never
+    return ((await options.compactResult?.()) ?? { messages: [{ role: 'user', text: 'summary', toolUses: [] }], tokensBefore: 0, tokensAfter: 0 }) as never
   })
   on('ui.log', ($, e) => {
     w.logs.push(e.text)
@@ -137,6 +139,8 @@ export function world(on: On, options: WorldOptions = {}): World {
   })
   on('prompt.read', () => ({ value: { text: w.draft, cursor: w.draft.length } }) as never)
   on('prompt.submit', ($, e) => {
+    const drop = options.submitDrop?.(e.text)
+    if (drop !== undefined) return { drop }
     if (e.origin?.kind === 'plugin') w.submits.push(e as Record<string, unknown>)
     return { text: e.text, ...(e.context ? { context: e.context } : {}) }
   })

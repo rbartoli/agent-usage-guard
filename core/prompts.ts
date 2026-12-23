@@ -21,6 +21,8 @@ export type PromptRequest = {
   idleMs?: number
   /** The harness says the prompt cache is still warm, so idle time doesn't matter. */
   cacheWarm?: boolean
+  /** Typed while a turn runs, when nothing can compact; it joins a conversation in use. */
+  midTurn?: boolean
   /** False for a prompt that sending it again would change. */
   resendable: boolean
 }
@@ -63,7 +65,7 @@ export function promptGate(
     return drop('prompt-context', `${detail}. Compact the session first, or raise AGENT_GUARD_CONTEXT_HARD.`)
   }
 
-  const idle = request.idleMs
+  const idle = request.midTurn ? undefined : request.idleMs
   if (idle !== undefined && idle >= config.dormantMs && request.cacheWarm !== true && context >= config.dormantContext) {
     const detail = `this session was idle for ${duration(idle)}, so its prompt cache has likely expired and this request re-writes about ${tokens(context)} tokens`
     if (state.canAsk && request.source === 'user') {
@@ -130,6 +132,15 @@ function drop(rule: Rule, reason: string): Drop {
 export function promptNotes(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number): string | undefined {
   const verdict = withNotes(state, peers, config, now, state.loops[MAIN]?.context)
   return verdict.kind === 'allow' ? verdict.note : undefined
+}
+
+/**
+ * The notes on pace Claude has not had yet, for the result of a call that
+ * started an agent: a prompt the guard sends itself after a compaction carries none.
+ */
+export function agentNotes(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number): string | undefined {
+  const notes = [burnNote(state, peers, config, now), paceNote(state, config, now)].filter((n) => n !== undefined)
+  return notes.length === 0 ? undefined : notes.join('\n')
 }
 
 function withNotes(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number, context: number | undefined): Verdict {

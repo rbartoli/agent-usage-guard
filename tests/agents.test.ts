@@ -254,6 +254,25 @@ describe('agent gate', () => {
     expect(w.questions[0]).toMatch(/subagents processed 1\.2M tokens in the last 10 min \(limit 1M\)/i)
   })
 
+  test("another session's plan reading does not lift the token budget of a session that has none, as with an API key", async ($, on) => {
+    const limit = { at: T0, kind: 'five_hour', percent: 10, resetsAt: T0 + 3 * 60 * MINUTE }
+    const w = world(on, { store: { 'peer:subscriber': { v: 2, at: T0, running: 0, starts: [], agentTokens: [], dormantResumes: [], limit } } })
+    await start($, w, false)
+    const agent = String((await spawn($, w)).agentId)
+    await respond($, w, 12_000_000, agent)
+    expect(String((await spawn($, w)).deny)).toMatch(/subagents processed 12M tokens/)
+  })
+
+  test('Haiku agents, which skip the running and starts caps, keep the token budget even with a plan reading', async ($, on) => {
+    const w = world(on, { answers: ["Don't start it"] })
+    await start($, w, true)
+    await $.session.measure({ context: { window: 1_000_000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 20, resetsAt: '2027-01-15T15:00:00.000Z' }], changed: ['rateLimits'] } as never)
+    const agent = String((await spawn($, w, undefined, { model: 'haiku' })).agentId)
+    await respond($, w, 12_000_000, agent)
+    await spawn($, w, undefined, { model: 'haiku' })
+    expect(w.questions[0]).toMatch(/subagents processed 12M tokens/i)
+  })
+
   test('subagent tokens leave the question to the plan window while its percentage is known', async ($, on) => {
     const w = world(on, { answers: ["Don't start it"] })
     const reading = (percent: number) =>
@@ -462,6 +481,17 @@ describe('plan-window gate', () => {
     expect(w.statuses.at(-1)).toBeUndefined()
   })
 
+  test('a burn ends with its window', async ($, on) => {
+    const w = world(on)
+    await start($, w, false)
+    await $.session.measure(measure(10, '2027-01-15T12:06:00.000Z') as never)
+    await w.clock.advance(5 * MINUTE)
+    await $.session.measure(measure(40, '2027-01-15T12:06:00.000Z') as never)
+    expect((await spawn($, w)).deny).toBeDefined()
+    await w.clock.advance(2 * MINUTE)
+    expect((await spawn($, w)).agentId).toBeDefined()
+  })
+
   test('where nobody can answer, a fast burn refuses new agents', async ($, on) => {
     const w = world(on)
     await start($, w, false)
@@ -480,7 +510,7 @@ describe('plan-window gate', () => {
     expect(w.statuses.at(-1)).toMatch(/^at this pace the 5-hour window fills by \d\d:\d\d, before it resets at \d\d:\d\d \(now 38%\)$/)
   })
 
-  test('a pace that leaves the window short of full at its reset asks nothing, and neither does a one-point blip', async ($, on) => {
+  test('a pace that leaves the window short of full at its reset says nothing, and neither does a one-point blip', async ($, on) => {
     const w = world(on)
     await start($, w, true)
     await $.session.measure(measure(30) as never)
@@ -492,16 +522,20 @@ describe('plan-window gate', () => {
     await w.clock.advance(MINUTE)
     await $.session.measure(measure(61) as never)
     expect((await spawn($, w)).agentId).toBeDefined()
+    expect(w.statuses.filter((s) => s?.includes('5-hour window'))).toEqual([])
+    expect(journalRows(w).filter((r) => r.ev === 'note')).toEqual([])
     expect(w.questions).toEqual([])
   })
 
-  test('a short burst that would fill the window only hours from now asks nothing', async ($, on) => {
+  test('a short burst that would fill the window only hours from now says nothing', async ($, on) => {
     const w = world(on)
     await start($, w, true)
     await $.session.measure(measure(13) as never)
     await w.clock.advance(3 * MINUTE)
     await $.session.measure(measure(15) as never)
     expect((await spawn($, w)).agentId).toBeDefined()
+    expect(w.statuses.filter((s) => s?.includes('5-hour window'))).toEqual([])
+    expect(journalRows(w).filter((r) => r.ev === 'note')).toEqual([])
     expect(w.questions).toEqual([])
   })
 

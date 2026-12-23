@@ -63,7 +63,7 @@ And it's not just me: [339 subagents from a single prompt](https://www.reddit.co
 | | The weekly window's pace since its reset would empty it a day or more early | from 20% used | shows in the status line when it runs out, and tells each session's Claude once a week |
 | Agents | Agents running at once, across every session on this machine | 4 | asks |
 | | Agents started or resumed per 10 minutes, across this machine | 12 | asks |
-| | Tokens processed by subagents per 10 minutes, across this machine, while the 5-hour percentage isn't known (API keys, or no reading in the last 10 minutes); an approval lasts an hour | 10M | asks |
+| | Tokens processed by subagents per 10 minutes, across this machine, for Haiku agents, and for any agent while the session has no 5-hour percentage from the last 10 minutes (API keys never do); an approval lasts an hour | 10M | asks |
 | | A teammate, or an agent under one, may not start agents of its own; Claude Code's own nesting limit covers every other agent (see *Native limits still matter*) | depth 1 | refuses |
 | Context | Claude is told once to keep the turn bounded | 300k tokens | adds a note to the prompt |
 | | A prompt that would re-read this much context | 500k tokens | asks: compact then send, send anyway, or cancel |
@@ -139,7 +139,7 @@ A mod runs inside Claude Code with your permissions; read [what a mod can reach]
 - It makes no network requests and starts no processes. The only file it reads is its own `plugin.json`, for the version `/agent-guard status` shows.
 - It decides only what the rules above describe: whether an agent starts, a prompt is sent, or a tool call runs. It asks you whenever you can answer, and gives the reason when it refuses. It reads permission modes but never changes them, and it writes no settings.
 - The only prompt it submits is your own. After "Compact, then send", or when it compacts a dormant session, it takes the prompt you typed out of the input box and sends it unchanged once compaction finishes, a slash command as that command, or puts it back if compaction fails. A prompt with an image or an @ mention stays in the input box for you to send, since a resend would drop them.
-- Its prompt hook passes your prompt on unchanged, adds a one-time note for Claude when the context passes 300k, a plan window reaches 95%, or the 5-hour or weekly pace runs out early, or holds the prompt to compact or to ask you first (when nobody can answer, it says why instead). The fast-burn note may also follow the result of the call that starts an agent. Its `SessionStart` hook changes nothing.
+- Its prompt hook passes your prompt on unchanged, adds a one-time note for Claude when the context passes 300k, a plan window reaches 95%, or the 5-hour or weekly pace runs out early, or holds the prompt to compact or to ask you first (when nobody can answer, it says why instead). The notes on pace may also follow the result of the call that starts an agent. Its `SessionStart` hook changes nothing.
 - It keeps its state in the mod store, a JSON file under `~/.claude/plugins/store/`. Each session writes its own counts (running agents, recent starts and dormant resumes, subagent tokens per minute, its latest 5-hour reading), when it was last active (kept 30 days, so a resumed session knows how long it sat idle), and its journal rows (time, a session-id prefix, rule, tool name, context bucket such as `400-500k`, plan window and percentage, refusal number, and your answer). Each record is stored under the session's full id, which is also the name of that session's transcript file. If the store stops saving, such as when it is full, the status line says so: other sessions then stop counting this one.
 - It never stores prompt text, tool inputs, error text or model output. When a turn ends on an API error, it reads the conversation's last message, the error Claude Code showed, to tell a usage-limit lockout from other failures. A tool call is reduced to a 13-character fingerprint. Agent names stay in memory and are never written.
 - Journal days older than 90 days are deleted (`AGENT_GUARD_JOURNAL_DAYS`).
@@ -160,7 +160,7 @@ Set these as environment variables, or under `env` in `~/.claude/settings.json`.
 | `AGENT_GUARD_WINDOW_SECONDS` | Rolling window for budgets, burn and refusals (`600`) |
 | `AGENT_GUARD_AGENT_MAX` | Agents running at once on this machine (`4`) |
 | `AGENT_GUARD_ROLLING_MAX` | Agent starts and resumes per window on this machine (`12`) |
-| `AGENT_GUARD_AGENT_TOKENS_MAX` | Subagent tokens per window on this machine, while the 5-hour percentage isn't known (`10000000`) |
+| `AGENT_GUARD_AGENT_TOKENS_MAX` | Subagent tokens per window on this machine, for Haiku agents, and for any agent while the 5-hour percentage isn't known (`10000000`) |
 | `AGENT_GUARD_DEPTH_MAX` | Agent layers below the main conversation for a teammate and the agents under it (`1`: a teammate starts none) |
 | `AGENT_GUARD_LIMIT_ASK_PERCENT` | Plan-window percentage from which new agents ask (`80`) |
 | `AGENT_GUARD_LIMIT_DENY_PERCENT` | Plan-window percentage from which new agents, wakeups and scheduled jobs are refused and each session is told to wind down (`95`) |

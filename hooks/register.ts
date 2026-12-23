@@ -25,11 +25,11 @@ import {
   type ToolRequest,
   type Verdict,
   agentGate,
+  agentNotes,
   agentTokensBucket,
   applyOverride,
   bandExpiry,
   bandLine,
-  burnNote,
   canonical,
   contextBucket,
   defaultConfig,
@@ -124,6 +124,8 @@ let storeFailure: string | undefined
 /** The pending redraw of the status line, and the time it is for. */
 let redraw: { at: number; timer: Timer } | undefined
 let compactAfterTurn = false
+/** The compaction prompts wait for, the session they were typed in, and those to send once it ends, in order. */
+let compacting: { owner: SessionState; prompts: Typed[] } | undefined
 /** The main turn whose last request ended it, when Claude Code runs its Stop hooks: another request in it means one reopened the turn. */
 let endedTurn: string | undefined
 /** What StopFailure said of the request that failed, for the end of its turn to journal. */
@@ -201,13 +203,12 @@ export function register(on: On): void {
   on('session.measure', async ($, e, next) => {
     if (config.enabled) {
       const now = await $.clock.now()
-      if (e.changed.includes('rateLimits')) {
-        const readings = e.rateLimits.map((r) => ({
-          at: now,
-          kind: r.kind,
-          percent: r.percentUsed,
-          ...(r.resetsAt ? { resetsAt: Date.parse(r.resetsAt) } : {}),
-        }))
+      // A window the guard has no reading of counts as changed, whatever Claude Code last announced.
+      if (e.changed.includes('rateLimits') || e.rateLimits.some((r) => session.limits[r.kind] === undefined)) {
+        const readings = e.rateLimits.map((r) => {
+          const resetsAt = r.resetsAt ? Date.parse(r.resetsAt) : Number.NaN
+          return { at: now, kind: r.kind, percent: r.percentUsed, ...(Number.isFinite(resetsAt) ? { resetsAt } : {}) }
+        })
         for (const { reading, threshold } of observeLimits(session, config, readings)) {
           await journal($, now, { ev: 'limit', kind: reading.kind, pct: reading.percent, rule: `${threshold}%`, resets: reading.resetsAt })
         }
@@ -282,30 +283,36 @@ export function register(on: On): void {
       return { drop: `${SIGNATURE}: ${text}` }
     }
 
+    if (compacting?.owner === session && source === 'user') return joinCompaction($, compacting, e)
     const cacheWarm = await readMainContext($)
     const context = session.loops[MAIN]?.context
     // Other sessions' plan readings are fresher than an idle session's own.
     if (source !== 'other') await loadPeers($, now)
     const gate = async (at: number): Promise<Verdict | CompactThenSend> =>
-      promptGate(session, peers, config, at, { source, text: e.text, idleMs: await idleTime($, at), cacheWarm, resendable: resendable(e) })
+      promptGate(session, peers, config, at, { source, text: e.text, idleMs: await idleTime($, at), cacheWarm, midTurn: e.turnId !== undefined, resendable: resendable(e) })
     // Compacting from this hook would run under the turn it holds, so the prompt is dropped first.
-    const compactFirst = ({ message, resend }: CompactThenSend) => {
-      $.clock.after(0, () => compactThenSend($, e, resend))
+    const compactFirst = ({ message, resend }: CompactThenSend, compacted?: () => Promise<void>) => {
+      if (compacting?.owner === session) return joinCompaction($, compacting, e)
+      const job = { owner: session, prompts: resend ? [e] : [] }
+      compacting = job
+      $.clock.after(0, () => compactThenSend($, job, compacted))
       return { drop: message }
     }
     const woundDown = session.windDown
-    const { pacedFor, burnedFor } = session
+    const { pacedFor, burnedFor, warned } = session
     const send = async (note: string | undefined) => {
+      const result = await (note ? next({ ...e, context: [...(e.context ?? []), note] }) : next(e))
+      if (result.drop !== undefined) {
+        // Claude never read the notes, so the next prompt still owes them.
+        Object.assign(session, { windDown: woundDown, pacedFor, burnedFor, warned })
+        return result
+      }
       if (session.windDown && !woundDown) {
         const limit = highestLimit(session, peers, now)
         await journal($, now, { ev: 'note', rule: 'wind-down', ...(limit ? { kind: limit.kind, pct: limit.percent } : {}) })
       }
-      if (session.burnedFor !== burnedFor) await journalBurn($, now)
-      if (session.pacedFor !== pacedFor) {
-        const week = session.limits.seven_day
-        await journal($, now, { ev: 'note', rule: 'weekly-pace', kind: week?.kind, pct: week?.percent, resets: session.pacedFor })
-      }
-      return note ? next({ ...e, context: [...(e.context ?? []), note] }) : next(e)
+      await journalPace($, now, { pacedFor, burnedFor })
+      return result
     }
     const verdict = await gate(now)
     if (session.dormantResumes.at(-1) === now) await publish($, now)
@@ -319,8 +326,7 @@ export function register(on: On): void {
       return { drop: verdict.message }
     }
     if (verdict.kind === 'compact-then-send') {
-      await journal($, now, { ev: 'compact', rule: verdict.rule, ctx: contextBucket(context) })
-      return compactFirst(verdict)
+      return compactFirst(verdict, () => journal($, now, { ev: 'compact', rule: verdict.rule, ctx: contextBucket(context) }))
     }
     if (verdict.kind !== 'ask') return next(e)
 
@@ -425,12 +431,13 @@ export function register(on: On): void {
     let result: Awaited<ReturnType<typeof next>> | undefined
     try {
       result = await next(e)
-      // Claude hears of a fast burn as it starts agents, not only with the next prompt.
-      if (e.tool !== 'Agent' || result.deny !== undefined) return result
+      // Claude hears that the plan runs out early as it starts agents, not only with the next prompt.
+      if (e.tool !== 'Agent' || loop !== MAIN || result.deny !== undefined) return result
       const at = await $.clock.now()
-      const note = burnNote(session, peers, config, at)
+      const { pacedFor, burnedFor } = session
+      const note = agentNotes(session, peers, config, at)
       if (note === undefined) return result
-      await journalBurn($, at)
+      await journalPace($, at, { pacedFor, burnedFor })
       return { ...result, context: [...(result.context ?? []), note] }
     } finally {
       observeToolResult(session, await $.clock.now(), loop, print, Boolean(result?.isError) && !result?.deny)
@@ -524,12 +531,15 @@ async function startSession($: Api): Promise<void> {
     await keepLastActive($)
     await $.store.delete(PEER_PREFIX + previous).catch(() => undefined)
   }
-  session = newSession(id, canAsk())
+  // The plan's windows are the account's, not the conversation's, and Claude Code announces only changes.
+  const { limits, limitHistory } = session
+  session = { ...newSession(id, canAsk()), limits, limitHistory }
   lastActiveKept = undefined
   journalCache = undefined
   endedTurn = undefined
   failure = undefined
   compactAfterTurn = false
+  await refreshStatus($)
 }
 
 /** Drops journal days past their retention and records of sessions long gone. */
@@ -830,44 +840,77 @@ function resendable(e: Typed): boolean {
 
 /** Sends a prompt as the user typed it. Claude Code refuses a slash command as a prompt, so it runs as a command. */
 async function resend($: Api, typed: Typed): Promise<void> {
-  if (typed.command) await $.command.run({ command: typed.command.name, args: typed.command.args })
-  else await $.prompt.submit({ text: typed.text, asUser: true })
+  if (typed.command) {
+    await $.command.run({ command: typed.command.name, args: typed.command.args })
+    return
+  }
+  const { drop } = await $.prompt.submit({ text: typed.text, asUser: true })
+  if (drop !== undefined) throw new Error(drop)
+}
+
+type Compaction = NonNullable<typeof compacting>
+
+/** Holds a prompt typed while its session compacts, to be sent after those before it. */
+function joinCompaction($: Api, job: Compaction, typed: Typed): { drop: string } {
+  if (!resendable(typed)) return { drop: `${SIGNATURE}: this session is compacting; your prompt is back in the input box, to send once that finishes.` }
+  job.prompts.push(typed)
+  $.clock.after(0, () => takeBack($, typed.text))
+  return { drop: `${SIGNATURE}: this session is compacting; your prompt is sent once that finishes.` }
 }
 
 /**
- * Compacts, then sends the prompt the hook dropped as the user's own words. Claude Code puts a
+ * Compacts, then sends the prompts the hook dropped as the user's own words. Claude Code puts a
  * dropped prompt back in the input box, before or after the first look, so it is taken back out
- * on both sides of the compaction. A prompt that can't be resent as typed stays there.
+ * on both sides of the compaction. A prompt that can't be resent as typed stays there, and so
+ * does one whose session a /clear or a resume replaced meanwhile.
  */
-async function compactThenSend($: Api, typed: Typed, sendAgain: boolean): Promise<void> {
-  const { text } = typed
-  const takeBack = async () => {
-    if ((await $.prompt.read()).text === text) await $.prompt.fill({ text: '' }).catch(() => undefined)
+async function compactThenSend($: Api, job: Compaction, compacted?: () => Promise<void>): Promise<void> {
+  const { owner, prompts } = job
+  const moved = async () => session !== owner || (await $.session.id()) !== owner.id
+  const giveBack = async (why: string, one: string, several: string) => {
+    const left = prompts.splice(0)
+    if (left.length > 0) await putBack($, left.map((p) => p.text).join('\n'))
+    $.ui.log(`${why}, so ${left.length > 1 ? several : one}.`)
   }
-  if (sendAgain) await takeBack()
-  // Sending at full size after a failed compaction is the one thing the user chose against.
-  const failed = await compact($)
-  if (failed !== undefined) {
-    session.compactFailed = true
-    if (sendAgain) await putBack($, text)
-    $.ui.log(`could not compact (${failed}), so your prompt is back in the input box.`)
-    return
-  }
-  if (!sendAgain) return
-  await takeBack()
   try {
-    await resend($, typed)
-  } catch (error) {
-    await putBack($, text)
-    $.ui.log(`could not send your prompt (${String(error)}), so it is back in the input box.`)
+    if (!(await moved())) {
+      if (prompts[0]) await takeBack($, prompts[0].text)
+      // Sending at full size after a failed compaction is the one thing the user chose against.
+      const failed = await compact($)
+      if (failed !== undefined) {
+        owner.compactFailed = true
+        return await giveBack(`could not compact (${failed})`, 'your prompt is back in the input box', 'your prompts are back in the input box')
+      }
+      await compacted?.()
+    }
+    if (prompts.length > 0 && (await moved())) {
+      return await giveBack('the session changed before it could be sent', 'your prompt is back in the input box', 'your prompts are back in the input box')
+    }
+    for (let typed = prompts[0]; typed; typed = prompts[0]) {
+      await takeBack($, typed.text)
+      try {
+        await resend($, typed)
+        prompts.shift()
+      } catch (error) {
+        return await giveBack(`could not send your prompt (${String(error)})`, 'it is back in the input box', 'it and those after it are back in the input box')
+      }
+    }
+  } finally {
+    if (compacting === job) compacting = undefined
   }
 }
 
-/** Puts `text` back in the input box, ahead of anything typed since, unless the box holds it already. */
+/** Empties the input box if it still holds just this dropped prompt. */
+async function takeBack($: Api, text: string): Promise<void> {
+  if ((await $.prompt.read()).text === text) await $.prompt.fill({ text: '' }).catch(() => undefined)
+}
+
+/** Puts `text` back in the input box, ahead of anything typed since, unless Claude Code already did. Where no box takes it, the transcript shows it. */
 async function putBack($: Api, text: string): Promise<void> {
   const typed = (await $.prompt.read()).text
-  if (typed.includes(text)) return
-  await $.prompt.fill({ text: typed ? `${text}\n${typed}` : text }).catch(() => undefined)
+  if (typed.startsWith(text)) return
+  const filled = await $.prompt.fill({ text: typed ? `${text}\n${typed}` : text }).catch(() => undefined)
+  if (!filled?.isFilled) $.ui.log(`the input box could not take your prompt back; it was:\n${text}`)
 }
 
 /**
@@ -990,10 +1033,11 @@ async function journalDenial($: Api, verdict: Deny, tool: string, ctx?: string):
   await journal($, await $.clock.now(), { ev: 'deny', rule: verdict.rule, tool, ctx, n: verdict.n })
 }
 
-/** Journals that Claude was told of a fast burn. */
-async function journalBurn($: Api, now: number): Promise<void> {
-  const reading = session.limits.five_hour
-  await journal($, now, { ev: 'note', rule: 'burn', ...(reading ? { kind: reading.kind, pct: reading.percent } : {}) })
+/** Journals the notes on pace Claude was given since `before`. */
+async function journalPace($: Api, now: number, before: Pick<SessionState, 'pacedFor' | 'burnedFor'>): Promise<void> {
+  const { five_hour: window, seven_day: week } = session.limits
+  if (session.burnedFor !== before.burnedFor) await journal($, now, { ev: 'note', rule: 'burn', ...(window ? { kind: window.kind, pct: window.percent } : {}) })
+  if (session.pacedFor !== before.pacedFor) await journal($, now, { ev: 'note', rule: 'weekly-pace', kind: week?.kind, pct: week?.percent, resets: session.pacedFor })
 }
 
 /** Appends a row to this session's journal key for the day. Never throws. */

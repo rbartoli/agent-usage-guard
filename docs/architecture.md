@@ -54,7 +54,7 @@ handler for each is named in brackets.
 | An agent started or finished a run | `observeSpawn`, `releaseStart`, `observeAgentRunEnd` | `agent.spawn` result, `turn.complete` |
 | An agent's loop started, gated or not | `observeAgentStart(state, now, agentId, type)` | `classic.SubagentStart` |
 | A tool is about to run | `toolGate(...)`, then `observeToolStart` if it runs | `tool.call` |
-| A call that starts an agent finished | `burnNote(...)`, for Claude to read after its result | `tool.call` for `Agent` |
+| A call that starts an agent finished | `agentNotes(...)`, for Claude to read after its result | `tool.call` for `Agent` |
 | A tool finished | `observeToolResult(state, now, loop, fingerprint, failed)` | `tool.call` after `next`, even if it threw |
 | A prompt is about to be sent | `promptGate(...)` | `prompt.submit` |
 | A request failed | `lockoutKind(error, text, readings)` | `turn.complete` with reason `error`: `classic.StopFailure`'s error kind and text when it arrived, else the transcript's last message |

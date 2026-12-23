@@ -1,7 +1,7 @@
 // What the user sees without asking: one status line while something needs
 // attention, and the `/agent-guard` command's text.
 
-import { burnDetail, highestLimit } from './agents.ts'
+import { burnDetail, burnEnds, highestLimit } from './agents.ts'
 import type { Config } from './config.ts'
 import { weeklyPace } from './pace.ts'
 import { MAIN, type PeerRecord, type Scope, type SessionState, countOnMachine, runningAgents } from './state.ts'
@@ -80,10 +80,7 @@ export function bandExpiry(state: SessionState, peers: readonly PeerRecord[], co
 /** When the line changes with no event to redraw it: an allow or the fuse ends, or the most-used plan window resets. */
 export function statusLineExpiry(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number): number | undefined {
   if (!config.enabled) return undefined
-  // A burn is measured over readings that age out of the window one by one.
-  const readings = [...state.limitHistory, ...peers.flatMap((p) => (p.limit ? [p.limit] : []))].map((r) => r.at + config.windowMs)
-  const burnEnds = burnDetail(state, peers, config, now) === undefined ? [] : readings
-  const times = [...burnEnds, state.override?.until, state.fuseUntil, highestLimit(state, peers, now)?.resetsAt, weeklyPace(state, config, now)?.fullAt]
+  const times = [...burnEnds(state, peers, config, now), state.override?.until, state.fuseUntil, highestLimit(state, peers, now)?.resetsAt, weeklyPace(state, config, now)?.fullAt]
   const later = times.filter((t): t is number => t !== undefined && t > now)
   return later.length > 0 ? Math.min(...later) : undefined
 }

@@ -1,9 +1,11 @@
-import { describe, expect, test } from 'claude-code/testing'
+import { type Engine, describe, expect, test } from 'claude-code/testing'
 
 import { SPECS } from '../core/index.ts'
 import { SESSION_ID, T0, journalRows, respond, start, world } from './harness.ts'
 
 const HOUR = 3_600_000
+/** What `$.session.compact()` answers when it worked. */
+const COMPACTED = { messages: [{ role: 'user', text: 'summary', toolUses: [] }], tokensBefore: 0, tokensAfter: 0 }
 const typed = (text: string) => ({ text, origin: { kind: 'composer' }, wait: false }) as never
 const headless = (text: string) => ({ text, origin: { kind: 'sdk' }, wait: false }) as never
 
@@ -76,8 +78,8 @@ describe('heavy prompt', () => {
     for (const prompt of [image, typed('fix the typo in @README.md')]) {
       const result = (await $.prompt.submit(prompt)) as Record<string, unknown>
       expect(result.drop).toMatch(/; your prompt is back in the input box, to send once that finishes, as sending it for you would drop its images and @ mentions\.$/)
+      await w.clock.settle()
     }
-    await w.clock.settle()
     expect(w.compactions).toBe(2)
     expect(w.submits).toEqual([])
     expect(w.fills).toEqual([])
@@ -214,6 +216,83 @@ describe('dormant resume', () => {
     expect(journalRows(w).filter((r) => r.rule === 'dormant')).toEqual([expect.objectContaining({ ev: 'compact', ctx: '150-300k' })])
   })
 
+  /** A session with 200k of context, idle for two hours. */
+  const dormant = async ($: Engine, w: ReturnType<typeof world>) => {
+    await start($, w, true)
+    await respond($, w, 200_000)
+    await w.clock.advance(2 * HOUR)
+  }
+
+  test('a prompt something else drops when it is sent again goes back in the input box', async ($, on) => {
+    let compacted = false
+    const w = world(on, {
+      contextTokens: 200_000,
+      compactResult: () => {
+        compacted = true
+        return COMPACTED
+      },
+      submitDrop: () => (compacted ? 'blocked by a settings hook' : undefined),
+    })
+    await dormant($, w)
+    await $.prompt.submit(typed('continue'))
+    await w.clock.settle()
+    expect(w.draft).toBe('continue')
+    expect(w.logs).toContainEqual(expect.stringMatching(/^could not send your prompt \(.*blocked by a settings hook.*\), so it is back in the input box\.$/))
+  })
+
+  test('prompts typed during the compaction wait for it, and are sent in the order they were typed', async ($, on) => {
+    const w = world(on, {
+      contextTokens: 200_000,
+      compactResult: async () => {
+        expect(await $.prompt.submit(typed('second'))).toEqual({ drop: 'agent-usage-guard: this session is compacting; your prompt is sent once that finishes.' })
+        return COMPACTED
+      },
+    })
+    await dormant($, w)
+    await $.prompt.submit(typed('first'))
+    await w.clock.settle()
+    expect(w.compactions).toBe(1)
+    expect(w.submits.map((s) => s.text)).toEqual(['first', 'second'])
+  })
+
+  test('a prompt queued while a turn runs is never held for a compaction, which could not run', async ($, on) => {
+    const w = world(on, { contextTokens: 200_000 })
+    await dormant($, w)
+    expect(await $.prompt.submit({ text: 'and then this', origin: { kind: 'composer' }, wait: false, turnId: 't' } as never)).toMatchObject({ text: 'and then this' })
+    expect(w.compactions).toBe(0)
+  })
+
+  test('a prompt is not sent into another session when a /clear comes first', async ($, on) => {
+    const w: ReturnType<typeof world> = world(on, {
+      contextTokens: 200_000,
+      compactResult: async () => {
+        w.sessionId = 'sess-0002-bbbb'
+        await $.classic.SessionStart({ source: 'clear', transcript_path: '/t.jsonl' } as never)
+        return COMPACTED
+      },
+    })
+    await dormant($, w)
+    await $.prompt.submit(typed('for the old session'))
+    await w.clock.settle()
+    expect(w.submits).toEqual([])
+    expect(w.draft).toBe('for the old session')
+  })
+
+  test('a compaction that failed is not reported as one, and a draft that only contains the prompt does not hide its loss', async ($, on) => {
+    const w: ReturnType<typeof world> = world(on, {
+      contextTokens: 200_000,
+      compactResult: () => {
+        w.draft = 'do not merge'
+        return { skip: 'a PreCompact hook blocked it' }
+      },
+    })
+    await dormant($, w)
+    await $.prompt.submit(typed('merge'))
+    await w.clock.settle()
+    expect(w.draft).toBe('merge\ndo not merge')
+    expect(journalRows(w).filter((r) => r.ev === 'compact')).toEqual([])
+  })
+
   test('with AGENT_GUARD_DORMANT_ASK=1 it asks before re-writing the cache', async ($, on) => {
     const w = world(on, { answers: ['Send anyway'], contextTokens: 200_000, env: { AGENT_GUARD_DORMANT_ASK: '1' } })
     await start($, w, true)
@@ -306,6 +385,17 @@ describe('weekly pace', () => {
     expect(journalRows(w).filter((r) => r.ev === 'note')).toEqual([expect.objectContaining({ rule: 'weekly-pace', kind: 'seven_day', pct: 40, resets: T0 + 5 * DAY })])
   })
 
+  test('Claude hears of the week as it starts an agent, if no prompt told it', async ($, on) => {
+    const w = world(on)
+    await start($, w, true)
+    await $.prompt.submit(typed('a'))
+    await $.session.measure(week(40))
+    const call = { tool: 'Agent', description: 'test agent', prompt: 'work' } as never
+    expect(((await $.tool.call(call)) as Record<string, unknown>).context).toEqual([expect.stringMatching(/the weekly window is 40% used/)])
+    expect(await $.prompt.submit(typed('b'))).toEqual({ text: 'b' })
+    expect(journalRows(w).filter((r) => r.ev === 'note')).toHaveLength(1)
+  })
+
   test('an even week, one that ends within a day of its reset, and a small share say nothing', async ($, on) => {
     const w = world(on)
     await start($, w, true)
@@ -314,6 +404,29 @@ describe('weekly pace', () => {
       expect(await $.prompt.submit(typed('a'))).toEqual({ text: 'a' })
     }
     expect(w.statuses.filter(Boolean)).toEqual([])
+  })
+
+  test('a note on a prompt that was dropped is still owed', async ($, on) => {
+    let dropping = true
+    const w = world(on, { submitDrop: () => (dropping ? 'blocked by a settings hook' : undefined) })
+    await start($, w, true)
+    await $.session.measure(week(40))
+    await $.prompt.submit(typed('a'))
+    expect(journalRows(w).filter((r) => r.ev === 'note')).toEqual([])
+    dropping = false
+    expect(((await $.prompt.submit(typed('b'))) as Record<string, unknown>).context).toEqual([expect.stringMatching(/the weekly window is 40% used/)])
+  })
+
+  test('the line stays after a /clear, and a reset time that is not a time says nothing', async ($, on) => {
+    const w = world(on)
+    await start($, w, true)
+    await $.session.measure(week(40))
+    w.sessionId = 'sess-0002-bbbb'
+    await $.classic.SessionStart({ source: 'clear', transcript_path: '/t.jsonl' } as never)
+    expect(((await $.prompt.submit(typed('a'))) as Record<string, unknown>).context).toEqual([expect.stringMatching(/the weekly window is 40% used/)])
+    await $.session.measure({ context: { window: 1_000_000 }, rateLimits: [{ kind: 'seven_day', percentUsed: 41, resetsAt: 'soon' }], changed: ['rateLimits'] } as never)
+    expect(w.statuses.at(-1)).toBeUndefined()
+    expect(await $.prompt.submit(typed('b'))).toEqual({ text: 'b' })
   })
 
   test('AGENT_GUARD_WEEKLY_PACE_PERCENT=101 turns it off', async ($, on) => {
