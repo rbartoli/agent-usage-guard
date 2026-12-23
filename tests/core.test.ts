@@ -75,11 +75,11 @@ describe('commands', () => {
 })
 
 describe('simulate', () => {
-  test('every rule trips with the default settings, asking where someone can answer and refusing or holding where nobody can', () => {
+  test('every rule trips with the default settings, asking or noting where someone can answer and refusing or holding where nobody can', () => {
     for (const rule of SIMULATED) {
       for (const canAsk of [true, false]) {
         const verdict = simulate(rule, defaultConfig(), NOW, canAsk)
-        expect([rule, verdict.kind]).not.toEqual([rule, 'allow'])
+        expect([rule, verdict.kind === 'allow' && (!canAsk || verdict.note === undefined)]).toEqual([rule, false])
         if (!canAsk) expect([rule, verdict.kind]).not.toEqual([rule, 'ask'])
       }
     }

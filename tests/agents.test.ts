@@ -253,6 +253,23 @@ describe('agent gate', () => {
     await spawn($, w)
     expect(w.questions[0]).toMatch(/subagents processed 1\.2M tokens in the last 10 min \(limit 1M\)/i)
   })
+
+  test('subagent tokens leave the question to the plan window while its percentage is known', async ($, on) => {
+    const w = world(on, { answers: ["Don't start it"] })
+    const reading = (percent: number) =>
+      ({ context: { window: 1_000_000 }, rateLimits: [{ kind: 'five_hour', percentUsed: percent, resetsAt: '2027-01-15T15:00:00.000Z' }], changed: ['rateLimits'] }) as never
+    await start($, w, true)
+    const agent = String((await spawn($, w)).agentId)
+    await $.session.measure(reading(20))
+    await respond($, w, 12_000_000, agent)
+    expect((await spawn($, w)).agentId).toBeDefined()
+    await w.clock.advance(9 * MINUTE)
+    await respond($, w, 12_000_000, agent)
+    await w.clock.advance(2 * MINUTE) // the reading is older than the window now
+    await spawn($, w)
+    expect(w.questions[0]).toMatch(/subagents processed 12M tokens/i)
+  })
+
   test('an allowed subagent token budget stays lifted for an hour, through a later burst', async ($, on) => {
     const w = world(on, { answers: ['Allow', 'Allow'] })
     await start($, w, true)
@@ -426,24 +443,41 @@ describe('plan-window gate', () => {
     expect(w.statuses).toEqual(['5-hour window 96%: new agents refused', undefined])
   })
 
-  test('a fast burn makes new agents ask before the window runs out', async ($, on) => {
-    const w = world(on, { answers: ["Don't start it"] })
+  const agentCall = { tool: 'Agent', description: 'test agent', prompt: 'work' } as never
+
+  test('a fast burn shows in the status line and Claude hears it once, with no question', async ($, on) => {
+    const w = world(on)
     await start($, w, true)
     await $.session.measure(measure(30) as never)
     await w.clock.advance(5 * MINUTE)
     await $.session.measure(measure(52) as never)
-    await spawn($, w)
-    expect(w.questions[0]).toMatch(/the 5-hour window rose 22 points in the last 10 min \(now 52%\)/i)
+    expect(w.statuses.at(-1)).toBe('the 5-hour window rose 22 points in the last 10 min (now 52%)')
+    expect((await spawn($, w)).agentId).toBeDefined()
+    const first = (await $.tool.call(agentCall)) as Record<string, unknown>
+    expect(first.context).toEqual([expect.stringMatching(/^agent-usage-guard: the 5-hour window rose 22 points in the last 10 min \(now 52%\)\. Start no more agents than the task needs/)])
+    expect(((await $.tool.call(agentCall)) as Record<string, unknown>).context).toBeUndefined()
+    expect(w.questions).toEqual([])
+    expect(journalRows(w).filter((r) => r.ev === 'note')).toEqual([expect.objectContaining({ rule: 'burn', kind: 'five_hour', pct: 52 })])
+    await w.clock.advance(10 * MINUTE)
+    expect(w.statuses.at(-1)).toBeUndefined()
   })
 
-  test('a pace that would fill the 5-hour window before it resets makes new agents ask, below the burn threshold', async ($, on) => {
-    const w = world(on, { answers: ["Don't start it"] })
+  test('where nobody can answer, a fast burn refuses new agents', async ($, on) => {
+    const w = world(on)
+    await start($, w, false)
+    await $.session.measure(measure(30) as never)
+    await w.clock.advance(5 * MINUTE)
+    await $.session.measure(measure(52) as never)
+    expect(String((await spawn($, w)).deny)).toMatch(/the 5-hour window rose 22 points in the last 10 min \(now 52%\)\. Nobody can approve it/)
+  })
+
+  test('a pace that would fill the 5-hour window before it resets counts as a burn, below the threshold', async ($, on) => {
+    const w = world(on)
     await start($, w, true)
     await $.session.measure(measure(30) as never)
     await w.clock.advance(5 * MINUTE)
     await $.session.measure(measure(38) as never)
-    await spawn($, w)
-    expect(w.questions[0]).toMatch(/^At this pace the 5-hour window fills by \d\d:\d\d, before it resets at \d\d:\d\d \(now 38%\)\./)
+    expect(w.statuses.at(-1)).toMatch(/^at this pace the 5-hour window fills by \d\d:\d\d, before it resets at \d\d:\d\d \(now 38%\)$/)
   })
 
   test('a pace that leaves the window short of full at its reset asks nothing, and neither does a one-point blip', async ($, on) => {

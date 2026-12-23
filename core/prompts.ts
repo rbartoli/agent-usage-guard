@@ -4,7 +4,7 @@
 // It never holds a prompt over plan limits either; Claude Code waits at a limit
 // and resumes on its own.
 
-import { highestLimit, limitDetail } from './agents.ts'
+import { burnNote, highestLimit, limitDetail } from './agents.ts'
 import type { Config } from './config.ts'
 import { MAIN, type PeerRecord, type Scope, type SessionState, countOnMachine, overrideCovers } from './state.ts'
 import { weeklyPace } from './pace.ts'
@@ -133,7 +133,7 @@ export function promptNotes(state: SessionState, peers: readonly PeerRecord[], c
 }
 
 function withNotes(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number, context: number | undefined): Verdict {
-  const notes = [contextWarning(state, config, context), windDown(state, peers, config, now), paceNote(state, config, now)].filter((n) => n !== undefined)
+  const notes = [contextWarning(state, config, context), windDown(state, peers, config, now), burnNote(state, peers, config, now), paceNote(state, config, now)].filter((n) => n !== undefined)
   return notes.length === 0 ? ALLOW : { kind: 'allow', note: notes.join('\n') }
 }
 

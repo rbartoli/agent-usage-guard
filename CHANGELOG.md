@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- **Behaviour change: a heavy session idle past its prompt cache compacts
+  before your next prompt, without asking.** Over 30 days I answered that
+  question 110 times and chose "Compact, then send" 108 times, half of them
+  within about 2 seconds. The guard now compacts and then sends your prompt,
+  and says so. `/agent-guard allow context` first sends a prompt at full size,
+  and `AGENT_GUARD_DORMANT_ASK=1` brings the question back. After a compaction
+  that failed it asks, so a prompt can always be sent, and it leaves a session
+  alone while Claude Code says the cache is still warm. Compacting a cold
+  session is itself a cache write, so it costs more at first; by API prices it
+  paid for itself in 61 of 102 cases by the session's next compaction, and in
+  35 by the next hour's break.
+- **New: the weekly pace.** From 20% of the weekly window, when its average
+  pace since the reset would empty it a day or more early, the status line says
+  when: `week runs out Mon 21:05 at this pace (40% used, resets Fri 12:00)`.
+  Each session's Claude is told once a week, to run subagents on smaller
+  models and keep fan-outs small. The 80% question comes too late for this: in
+  three weeks that locked out, the pace would have shown 3.0 to 3.9 days
+  before, and it stayed quiet in the week that didn't.
+  `AGENT_GUARD_WEEKLY_PACE_PERCENT=101` turns it off.
+- **Behaviour change: a fast 5-hour burn is shown, not asked.** Windows with a
+  burn question locked out 11 times in 15, against 17% of all windows, so the
+  signal is good, but I allowed 26 of 27 questions, and each held its agents
+  until the answer. Now the status line shows the burn, and Claude is told once
+  per window, with the result of the call that starts an agent or with the next
+  prompt. Where nobody can answer, the guard still refuses new agents.
+- **Behaviour change: subagent tokens count only while the 5-hour percentage
+  isn't known,** as with an API key. A fixed 10M can't tell a Pro window from a
+  Max one, and windows with that question alone locked out 2 times in 10, no
+  better than chance; the burn rule reads the same spend in points of your own
+  plan.
 - **"Compact, then send" sends a slash command too.** Claude Code refuses a
   prompt that starts with `/` from a mod, so after compacting, a prompt such as
   `/goal do 1 to 5` went back in the input box. The guard now runs it as the

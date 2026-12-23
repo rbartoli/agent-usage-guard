@@ -1,7 +1,7 @@
 // `/agent-guard simulate <rule>`: what a rule does, on made-up state, with the
 // real gates. Nothing it builds touches the session's own state.
 
-import { type AgentRequest, agentGate } from './agents.ts'
+import { type AgentRequest, agentGate, burnNote } from './agents.ts'
 import type { Config } from './config.ts'
 import { type CompactThenSend, promptGate } from './prompts.ts'
 import { type LimitReading, MAIN, loopOf, newSession } from './state.ts'
@@ -50,7 +50,8 @@ export function simulate(rule: SimulatedRule, config: Config, now: number, canAs
       const low = fiveHour(30, now - 5 * MINUTE)
       state.limits.five_hour = fiveHour(30 + config.burnPercent)
       state.limitHistory = [low, state.limits.five_hour]
-      return agentGate(state, [], config, now, agent)
+      const note = burnNote(state, [], config, now)
+      return note ? { kind: 'allow', note } : agentGate(state, [], config, now, agent)
     }
     case 'limit':
       state.limits.five_hour = fiveHour(config.limitAskPercent)

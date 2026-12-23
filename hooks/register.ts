@@ -29,6 +29,7 @@ import {
   applyOverride,
   bandExpiry,
   bandLine,
+  burnNote,
   canonical,
   contextBucket,
   defaultConfig,
@@ -293,12 +294,13 @@ export function register(on: On): void {
       return { drop: message }
     }
     const woundDown = session.windDown
-    const pacedFor = session.pacedFor
+    const { pacedFor, burnedFor } = session
     const send = async (note: string | undefined) => {
       if (session.windDown && !woundDown) {
         const limit = highestLimit(session, peers, now)
         await journal($, now, { ev: 'note', rule: 'wind-down', ...(limit ? { kind: limit.kind, pct: limit.percent } : {}) })
       }
+      if (session.burnedFor !== burnedFor) await journalBurn($, now)
       if (session.pacedFor !== pacedFor) {
         const week = session.limits.seven_day
         await journal($, now, { ev: 'note', rule: 'weekly-pace', kind: week?.kind, pct: week?.percent, resets: session.pacedFor })
@@ -423,7 +425,13 @@ export function register(on: On): void {
     let result: Awaited<ReturnType<typeof next>> | undefined
     try {
       result = await next(e)
-      return result
+      // Claude hears of a fast burn as it starts agents, not only with the next prompt.
+      if (e.tool !== 'Agent' || result.deny !== undefined) return result
+      const at = await $.clock.now()
+      const note = burnNote(session, peers, config, at)
+      if (note === undefined) return result
+      await journalBurn($, at)
+      return { ...result, context: [...(result.context ?? []), note] }
     } finally {
       observeToolResult(session, await $.clock.now(), loop, print, Boolean(result?.isError) && !result?.deny)
       if (resumed) {
@@ -795,6 +803,7 @@ async function simulation($: Api, rule: SimulatedRule, now: number): Promise<str
   if (verdict.kind === 'deny') return `${aside} Claude would read this refusal:\n\n${verdict.message}`
   if (verdict.kind === 'compact-then-send') return `${aside} A prompt you send would wait for a compaction:\n\n${verdict.message}`
   if (verdict.kind === 'drop') return `${aside} A prompt you send would be held:\n\n${verdict.message}`
+  if (verdict.kind === 'allow' && verdict.note) return `${aside} The status line would show it, and Claude would read this note:\n\n${verdict.note}`
   return `${opening}: with your settings, this rule would not trip.`
 }
 
@@ -979,6 +988,12 @@ async function lastMessage($: Api): Promise<Failure | undefined> {
 /** Journals a refusal the model reads. */
 async function journalDenial($: Api, verdict: Deny, tool: string, ctx?: string): Promise<void> {
   await journal($, await $.clock.now(), { ev: 'deny', rule: verdict.rule, tool, ctx, n: verdict.n })
+}
+
+/** Journals that Claude was told of a fast burn. */
+async function journalBurn($: Api, now: number): Promise<void> {
+  const reading = session.limits.five_hour
+  await journal($, now, { ev: 'note', rule: 'burn', ...(reading ? { kind: reading.kind, pct: reading.percent } : {}) })
 }
 
 /** Appends a row to this session's journal key for the day. Never throws. */

@@ -85,6 +85,8 @@ export type SessionState = {
   windDown: boolean
   /** The weekly reset Claude was last told the pace runs out before, so each session hears it once a week. */
   pacedFor?: number
+  /** The reset time of the 5-hour window Claude was last told is burning fast, so each session hears it once a window. */
+  burnedFor?: number
   /** A Stop hook reopened the current turn, so "end the turn" cannot clear a block. */
   reopened: boolean
   dormantResumes: number[]
