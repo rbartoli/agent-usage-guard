@@ -273,6 +273,15 @@ describe('agent gate', () => {
     expect(w.questions[0]).toMatch(/subagents processed 12M tokens/i)
   })
 
+  test('an agent type that turned out to run on Haiku keeps the token budget from its second start', async ($, on) => {
+    const w = world(on, { answers: ["Don't start it"], spawnModel: 'claude-haiku-4-5' })
+    await start($, w, true)
+    await $.session.measure({ context: { window: 1_000_000 }, rateLimits: [{ kind: 'five_hour', percentUsed: 20, resetsAt: '2027-01-15T15:00:00.000Z' }], changed: ['rateLimits'] } as never)
+    await respond($, w, 12_000_000, String((await spawn($, w)).agentId))
+    await spawn($, w)
+    expect(w.questions[0]).toMatch(/subagents processed 12M tokens/i)
+  })
+
   test('subagent tokens leave the question to the plan window while its percentage is known', async ($, on) => {
     const w = world(on, { answers: ["Don't start it"] })
     const reading = (percent: number) =>
@@ -522,6 +531,7 @@ describe('plan-window gate', () => {
     await w.clock.advance(MINUTE)
     await $.session.measure(measure(61) as never)
     expect((await spawn($, w)).agentId).toBeDefined()
+    expect(((await $.tool.call(agentCall)) as Record<string, unknown>).context).toBeUndefined()
     expect(w.statuses.filter((s) => s?.includes('5-hour window'))).toEqual([])
     expect(journalRows(w).filter((r) => r.ev === 'note')).toEqual([])
     expect(w.questions).toEqual([])
@@ -534,6 +544,7 @@ describe('plan-window gate', () => {
     await w.clock.advance(3 * MINUTE)
     await $.session.measure(measure(15) as never)
     expect((await spawn($, w)).agentId).toBeDefined()
+    expect(((await $.tool.call(agentCall)) as Record<string, unknown>).context).toBeUndefined()
     expect(w.statuses.filter((s) => s?.includes('5-hour window'))).toEqual([])
     expect(journalRows(w).filter((r) => r.ev === 'note')).toEqual([])
     expect(w.questions).toEqual([])

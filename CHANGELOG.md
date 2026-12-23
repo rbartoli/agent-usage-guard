@@ -34,7 +34,8 @@
   Haiku agents skip the running and starts caps, so they keep this one, and so
   does any session without a reading, as with an API key.
 - **Prompts are no longer lost or reordered around a compaction.** One typed
-  while the session compacts is sent after the one before it, one that
+  while the session compacts is sent after the one before it (a slash command
+  still runs first, as Claude Code queues those itself), one that
   something else drops on its way back goes to the input box, and one whose
   session a `/clear` replaced is given back, not sent to the new session.
 - **A `/clear` keeps the plan readings.** They are the account's, and Claude

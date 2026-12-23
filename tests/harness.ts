@@ -26,7 +26,11 @@ export type WorldOptions = {
   /** What `$.session.compact()` answers, such as `{ skip }` when a hook vetoes it. */
   compactResult?: () => Record<string, unknown> | Promise<Record<string, unknown>>
   /** Why Claude Code or another hook drops a prompt that got past the guard; undefined lets it in. */
-  submitDrop?: (text: string) => string | undefined
+  submitDrop?: (text: string) => string | undefined | Promise<string | undefined>
+  /** Runs whenever the mod asks for the session's id, so a test can fail that call. */
+  onSessionId?: () => void
+  /** Runs before the input box takes a text. */
+  onFill?: (text: string) => Promise<void>
   /** The model a spawn reports it runs on when the call names none, as an agent's own definition picks. */
   spawnModel?: string
   /** Runs inside every agent spawn before it answers, so a test can hold one while it starts. */
@@ -115,7 +119,10 @@ export function world(on: On, options: WorldOptions = {}): World {
   })
   on('store.keys', () => ({ value: [...store.keys()] }))
   on('command.register', () => ({ value: undefined }) as never)
-  on('session.id', () => ({ value: w.sessionId }))
+  on('session.id', () => {
+    options.onSessionId?.()
+    return { value: w.sessionId }
+  })
   on('session.messages', () => ({ value: w.transcript.map((m) => ({ ...m, toolUses: [] })) }) as never)
   on('session.usage', () => ({
     value: { startedAt: T0, context: { window: 1_000_000, ...(contextTokens === undefined ? {} : { tokens: contextTokens }) }, rateLimits: [], ...(options.cacheWarm === undefined ? {} : { promptCache: { isWarm: options.cacheWarm, ttl: '1h' } }) },
@@ -132,14 +139,15 @@ export function world(on: On, options: WorldOptions = {}): World {
     w.statuses.push(e.text)
     return { value: undefined }
   })
-  on('prompt.fill', ($, e) => {
+  on('prompt.fill', async ($, e) => {
+    await options.onFill?.(e.text)
     w.fills.push(e.text)
     w.draft = e.text
     return { isFilled: true } as never
   })
   on('prompt.read', () => ({ value: { text: w.draft, cursor: w.draft.length } }) as never)
-  on('prompt.submit', ($, e) => {
-    const drop = options.submitDrop?.(e.text)
+  on('prompt.submit', async ($, e) => {
+    const drop = await options.submitDrop?.(e.text)
     if (drop !== undefined) return { drop }
     if (e.origin?.kind === 'plugin') w.submits.push(e as Record<string, unknown>)
     return { text: e.text, ...(e.context ? { context: e.context } : {}) }

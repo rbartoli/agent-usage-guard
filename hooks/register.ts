@@ -114,6 +114,8 @@ let permissionMode: string | undefined
 let peers: PeerRecord[] = []
 /** Agents a SendMessage call already judged as resumes, while that call runs. */
 const gatedResumes = new Set<string>()
+/** Agent types whose own definition last ran them on Haiku. */
+const haikuTypes = new Set<string>()
 let lastPublished = 0
 /** The last-active time this process last stored, so a heartbeat does not rewrite it. */
 let lastActiveKept: number | undefined
@@ -272,6 +274,8 @@ export function register(on: On): void {
     if (!config.enabled) return next(e)
     // A /clear, a resume or a fork goes on under another session id; on a managed machine the SessionStart that says so never arrives.
     if ((await $.session.id()) !== session.id) await startSession($)
+    // The session this prompt was typed in: a /clear may replace it while the gate works.
+    const owner = session
     const now = await $.clock.now()
     const source = sourceOf(e.origin.kind)
 
@@ -283,7 +287,8 @@ export function register(on: On): void {
       return { drop: `${SIGNATURE}: ${text}` }
     }
 
-    if (compacting?.owner === session && source === 'user') return joinCompaction($, compacting, e)
+    // One typed while a turn runs is Claude Code's to queue.
+    if (compacting?.owner === owner && source === 'user' && e.turnId === undefined) return joinCompaction(compacting, e)
     const cacheWarm = await readMainContext($)
     const context = session.loops[MAIN]?.context
     // Other sessions' plan readings are fresher than an idle session's own.
@@ -292,8 +297,8 @@ export function register(on: On): void {
       promptGate(session, peers, config, at, { source, text: e.text, idleMs: await idleTime($, at), cacheWarm, midTurn: e.turnId !== undefined, resendable: resendable(e) })
     // Compacting from this hook would run under the turn it holds, so the prompt is dropped first.
     const compactFirst = ({ message, resend }: CompactThenSend, compacted?: () => Promise<void>) => {
-      if (compacting?.owner === session) return joinCompaction($, compacting, e)
-      const job = { owner: session, prompts: resend ? [e] : [] }
+      if (compacting?.owner === owner) return joinCompaction(compacting, e)
+      const job = { owner, prompts: resend ? [e] : [] }
       compacting = job
       $.clock.after(0, () => compactThenSend($, job, compacted))
       return { drop: message }
@@ -355,7 +360,8 @@ export function register(on: On): void {
     const known = resumed === undefined ? undefined : session.agents[resumed]
     const parentDepth = e.parentAgentId ? (session.agents[e.parentAgentId]?.depth ?? 1) : 0
     // A fork runs on its parent's model; any other agent on the one it names, else its own definition's or its parent's.
-    const asked = config.haikuExempt && isHaiku(e.fork ? e.parentModel : e.model)
+    // A model set by the agent's own definition shows only once it has started, so a type that last ran on Haiku counts as Haiku.
+    const asked = config.haikuExempt && (isHaiku(e.fork ? e.parentModel : e.model) || (!e.fork && e.model === undefined && haikuTypes.has(e.subagentType)))
     const request = {
       loop,
       depth: known?.depth ?? parentDepth + 1,
@@ -377,6 +383,7 @@ export function register(on: On): void {
         const kind = e.isTeammate ? 'teammate' : e.workflow ? 'workflow' : e.fork ? 'fork' : 'subagent'
         // The model it runs on is known only now: an agent's own definition may pick Haiku.
         if (!known) cheap = config.haikuExempt && isHaiku(result.model)
+        if (!known && !e.fork && e.model === undefined) haikuTypes[cheap ? 'add' : 'delete'](e.subagentType)
         if (known) observeAgentActive(session, started)
         else observeSpawn(session, await $.clock.now(), { agentId: started, kind, depth: request.depth, cheap, ...(e.name ? { name: e.name } : {}) })
       }
@@ -851,52 +858,50 @@ async function resend($: Api, typed: Typed): Promise<void> {
 type Compaction = NonNullable<typeof compacting>
 
 /** Holds a prompt typed while its session compacts, to be sent after those before it. */
-function joinCompaction($: Api, job: Compaction, typed: Typed): { drop: string } {
+function joinCompaction(job: Compaction, typed: Typed): { drop: string } {
   if (!resendable(typed)) return { drop: `${SIGNATURE}: this session is compacting; your prompt is back in the input box, to send once that finishes.` }
   job.prompts.push(typed)
-  $.clock.after(0, () => takeBack($, typed.text))
   return { drop: `${SIGNATURE}: this session is compacting; your prompt is sent once that finishes.` }
 }
 
 /**
  * Compacts, then sends the prompts the hook dropped as the user's own words. Claude Code puts a
  * dropped prompt back in the input box, before or after the first look, so it is taken back out
- * on both sides of the compaction. A prompt that can't be resent as typed stays there, and so
- * does one whose session a /clear or a resume replaced meanwhile.
+ * on both sides of the compaction. A prompt that can't be resent as typed stays there. Whatever
+ * stops the job, a /clear that replaced the session included, gives back every prompt not sent.
  */
 async function compactThenSend($: Api, job: Compaction, compacted?: () => Promise<void>): Promise<void> {
   const { owner, prompts } = job
-  const moved = async () => session !== owner || (await $.session.id()) !== owner.id
-  const giveBack = async (why: string, one: string, several: string) => {
-    const left = prompts.splice(0)
-    if (left.length > 0) await putBack($, left.map((p) => p.text).join('\n'))
-    $.ui.log(`${why}, so ${left.length > 1 ? several : one}.`)
+  const stillThere = async () => {
+    if (session !== owner || (await $.session.id()) !== owner.id) throw new Error('the session changed')
   }
+  let stopped: string | undefined
   try {
-    if (!(await moved())) {
-      if (prompts[0]) await takeBack($, prompts[0].text)
-      // Sending at full size after a failed compaction is the one thing the user chose against.
-      const failed = await compact($)
-      if (failed !== undefined) {
-        owner.compactFailed = true
-        return await giveBack(`could not compact (${failed})`, 'your prompt is back in the input box', 'your prompts are back in the input box')
-      }
-      await compacted?.()
+    if (prompts[0]) await takeBack($, prompts[0].text)
+    await stillThere()
+    // Sending at full size after a failed compaction is the one thing the user chose against.
+    const failed = await compact($)
+    if (failed !== undefined) {
+      owner.compactFailed = true
+      stopped = `could not compact (${failed})`
+      return
     }
-    if (prompts.length > 0 && (await moved())) {
-      return await giveBack('the session changed before it could be sent', 'your prompt is back in the input box', 'your prompts are back in the input box')
-    }
+    if (session === owner) await compacted?.()
     for (let typed = prompts[0]; typed; typed = prompts[0]) {
       await takeBack($, typed.text)
-      try {
-        await resend($, typed)
-        prompts.shift()
-      } catch (error) {
-        return await giveBack(`could not send your prompt (${String(error)})`, 'it is back in the input box', 'it and those after it are back in the input box')
-      }
+      await stillThere()
+      await resend($, typed)
+      prompts.shift()
     }
+  } catch (error) {
+    stopped = `could not send your prompt (${String(error)})`
   } finally {
+    // From here a new prompt is judged by itself: one that joined now would be lost with the job.
     if (compacting === job) compacting = undefined
+    if (stopped !== undefined) {
+      await putBack($, prompts.map((p) => p.text))
+      $.ui.log(`${stopped}, so your ${prompts.length > 1 ? 'prompts are' : 'prompt is'} back in the input box.`)
+    }
   }
 }
 
@@ -905,11 +910,15 @@ async function takeBack($: Api, text: string): Promise<void> {
   if ((await $.prompt.read()).text === text) await $.prompt.fill({ text: '' }).catch(() => undefined)
 }
 
-/** Puts `text` back in the input box, ahead of anything typed since, unless Claude Code already did. Where no box takes it, the transcript shows it. */
-async function putBack($: Api, text: string): Promise<void> {
-  const typed = (await $.prompt.read()).text
-  if (typed.startsWith(text)) return
-  const filled = await $.prompt.fill({ text: typed ? `${text}\n${typed}` : text }).catch(() => undefined)
+/** Puts prompts back in the input box, ahead of anything typed since. Where no box takes them, the conversation shows them. */
+async function putBack($: Api, texts: readonly string[]): Promise<void> {
+  if (texts.length === 0) return
+  const text = texts.join('\n')
+  const typed = (await $.prompt.read().catch(() => undefined))?.text ?? ''
+  if (typed === text) return
+  // Claude Code may have put one of them back itself.
+  const since = texts.includes(typed) ? '' : typed
+  const filled = await $.prompt.fill({ text: since ? `${text}\n${since}` : text }).catch(() => undefined)
   if (!filled?.isFilled) $.ui.log(`the input box could not take your prompt back; it was:\n${text}`)
 }
 

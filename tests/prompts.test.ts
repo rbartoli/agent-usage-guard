@@ -105,7 +105,7 @@ describe('heavy prompt', () => {
     await $.prompt.submit(slash(GOAL))
     await w.clock.settle()
     expect(w.draft).toBe('/goal do 1 to 5')
-    expect(w.logs).toContainEqual(expect.stringMatching(/^could not send your prompt \(.+\), so it is back in the input box\.$/))
+    expect(w.logs).toContainEqual(expect.stringMatching(/^could not send your prompt \(.+\), so your prompt is back in the input box\.$/))
   })
 
   test('a slash command Claude Code does not name stays in the input box after compacting', async ($, on) => {
@@ -237,7 +237,7 @@ describe('dormant resume', () => {
     await $.prompt.submit(typed('continue'))
     await w.clock.settle()
     expect(w.draft).toBe('continue')
-    expect(w.logs).toContainEqual(expect.stringMatching(/^could not send your prompt \(.*blocked by a settings hook.*\), so it is back in the input box\.$/))
+    expect(w.logs).toContainEqual(expect.stringMatching(/^could not send your prompt \(.*blocked by a settings hook.*\), so your prompt is back in the input box\.$/))
   })
 
   test('prompts typed during the compaction wait for it, and are sent in the order they were typed', async ($, on) => {
@@ -253,6 +253,63 @@ describe('dormant resume', () => {
     await w.clock.settle()
     expect(w.compactions).toBe(1)
     expect(w.submits.map((s) => s.text)).toEqual(['first', 'second'])
+  })
+
+  test('a /clear between two waiting prompts keeps the second out of the new session', async ($, on) => {
+    const w: ReturnType<typeof world> = world(on, {
+      contextTokens: 200_000,
+      compactResult: async () => {
+        await $.prompt.submit(typed('second'))
+        return COMPACTED
+      },
+      submitDrop: async (text) => {
+        if (text !== 'first') return undefined
+        w.sessionId = 'sess-0002-bbbb'
+        await $.classic.SessionStart({ source: 'clear', transcript_path: '/t.jsonl' } as never)
+        return undefined
+      },
+    })
+    await dormant($, w)
+    await $.prompt.submit(typed('first'))
+    await w.clock.settle()
+    expect(w.submits.map((s) => s.text)).toEqual(['first'])
+    expect(w.draft).toBe('second')
+  })
+
+  test('a prompt typed while a failed one is put back is judged by itself, not lost with it', async ($, on) => {
+    let late: unknown
+    const w: ReturnType<typeof world> = world(on, {
+      contextTokens: 200_000,
+      answers: ['Send anyway'],
+      compactResult: () => ({ skip: 'a PreCompact hook blocked it' }),
+      onFill: async (text) => {
+        if (text === 'first') late = await $.prompt.submit(typed('second'))
+      },
+    })
+    await dormant($, w)
+    await $.prompt.submit(typed('first'))
+    await w.clock.settle()
+    expect(w.draft).toBe('first')
+    expect(late).toMatchObject({ text: 'second' })
+  })
+
+  test('an error in the middle gives the prompt back', async ($, on) => {
+    let compacted = false
+    const w = world(on, {
+      contextTokens: 200_000,
+      compactResult: () => {
+        compacted = true
+        return COMPACTED
+      },
+      onSessionId: () => {
+        if (compacted) throw new Error('the host is gone')
+      },
+    })
+    await dormant($, w)
+    await $.prompt.submit(typed('continue'))
+    await w.clock.settle()
+    expect(w.submits).toEqual([])
+    expect(w.draft).toBe('continue')
   })
 
   test('a prompt queued while a turn runs is never held for a compaction, which could not run', async ($, on) => {
