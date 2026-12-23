@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.2 — 2026-12-23
 
 - **Behaviour change: the depth rule covers only agent-team teammates.**
   Claude Code's own nesting limit (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`)
@@ -56,6 +56,8 @@
   and suggests disabling it, because it doesn't count a mod's hooks or
   commands as use. Reported as anthropics/claude-code#110537 with a repro;
   the guard's entry stayed at zero uses for 765 sessions.
+- **The README gives Claude Code's new cap on concurrent subagents:** 64, or
+  32 with 4 GB of memory or less. It was 20 until Claude Code 2.1.349.
 
 ## 1.2.1 — 2026-11-10
 
