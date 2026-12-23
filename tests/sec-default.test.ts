@@ -66,14 +66,14 @@ describe('where Claude Code passes its classic events over the guard', () => {
   })
 
   test('a session resumed in place is judged as itself, not as the one it replaced', managed, async ($, on) => {
-    const w = world(on, { answers: ['Send anyway'], contextTokens: 200_000, store: { 'last-active:sess-0002-bbbb': T0 - 2 * HOUR } })
+    const w = world(on, { contextTokens: 200_000, store: { 'last-active:sess-0002-bbbb': T0 - 2 * HOUR } })
     await start($, w, true)
     await respond($, w, 30_000)
     await $.session.end({ reason: 'resume' } as never)
     w.sessionId = 'sess-0002-bbbb'
     await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' } as never)
-    expect(await $.prompt.submit(typed('continue'))).toEqual({ text: 'continue' })
-    expect(w.questions).toEqual(['This session was idle for 2 h, so its prompt cache has likely expired and this request re-writes about 200k tokens. Send this prompt?'])
+    const result = (await $.prompt.submit(typed('continue'))) as Record<string, unknown>
+    expect(result.drop).toMatch(/^agent-usage-guard: compacting first, because this session was idle for 2 h/)
   })
 
   test('a Stop hook that reopens the turn hands the decision to the user', managed, async ($, on) => {

@@ -10,6 +10,7 @@ import {
   type AgentRequest,
   type Ask,
   type Asking,
+  type CompactThenSend,
   type Config,
   DEFAULT_ALLOW_MINUTES,
   type Deny,
@@ -280,12 +281,17 @@ export function register(on: On): void {
       return { drop: `${SIGNATURE}: ${text}` }
     }
 
-    await readMainContext($)
+    const cacheWarm = await readMainContext($)
     const context = session.loops[MAIN]?.context
     // Other sessions' plan readings are fresher than an idle session's own.
     if (source !== 'other') await loadPeers($, now)
-    const gate = async (at: number): Promise<Verdict> =>
-      promptGate(session, peers, config, at, { source, text: e.text, idleMs: await idleTime($, at) })
+    const gate = async (at: number): Promise<Verdict | CompactThenSend> =>
+      promptGate(session, peers, config, at, { source, text: e.text, idleMs: await idleTime($, at), cacheWarm, resendable: resendable(e) })
+    // Compacting from this hook would run under the turn it holds, so the prompt is dropped first.
+    const compactFirst = ({ message, resend }: CompactThenSend) => {
+      $.clock.after(0, () => compactThenSend($, e, resend))
+      return { drop: message }
+    }
     const woundDown = session.windDown
     const send = async (note: string | undefined) => {
       if (session.windDown && !woundDown) {
@@ -305,6 +311,10 @@ export function register(on: On): void {
       await journal($, now, { ev: 'drop', rule: verdict.rule, ctx: contextBucket(context) })
       return { drop: verdict.message }
     }
+    if (verdict.kind === 'compact-then-send') {
+      await journal($, now, { ev: 'compact', rule: verdict.rule, ctx: contextBucket(context) })
+      return compactFirst(verdict)
+    }
     if (verdict.kind !== 'ask') return next(e)
 
     const asked = await askUser($, verdict, contextBucket(context))
@@ -317,8 +327,7 @@ export function register(on: On): void {
     const outcome = resolvePromptAsk(session, verdict, asked.answer, resendable(e))
     await journalAnswer($, verdict, asked, outcome.kind === 'compact-then-send' ? 'compact' : outcome.kind === 'allow' ? 'allow' : 'cancel')
     if (outcome.kind === 'allow') return send(promptNotes(session, peers, config, asked.at))
-    // Compacting from this hook would run under the turn it holds, so the prompt is dropped first.
-    if (outcome.kind === 'compact-then-send') $.clock.after(0, () => compactThenSend($, e, outcome.resend))
+    if (outcome.kind === 'compact-then-send') return compactFirst(outcome)
     return { drop: outcome.message }
   }).catch(($, e, next) => failOpen($, 'prompt.submit', next.error, () => next(e)))
 
@@ -466,6 +475,7 @@ async function loadConfig($: Api): Promise<void> {
     AGENT_GUARD: await $.env.get('AGENT_GUARD'),
     AGENT_GUARD_JOURNAL: await $.env.get('AGENT_GUARD_JOURNAL'),
     AGENT_GUARD_HAIKU_EXEMPT: await $.env.get('AGENT_GUARD_HAIKU_EXEMPT'),
+    AGENT_GUARD_DORMANT_ASK: await $.env.get('AGENT_GUARD_DORMANT_ASK'),
     AGENT_GUARD_WINDOW_SECONDS: await $.env.get('AGENT_GUARD_WINDOW_SECONDS'),
     AGENT_GUARD_AGENT_MAX: await $.env.get('AGENT_GUARD_AGENT_MAX'),
     AGENT_GUARD_ROLLING_MAX: await $.env.get('AGENT_GUARD_ROLLING_MAX'),
@@ -627,9 +637,10 @@ async function loadPeers($: Api, now: number): Promise<void> {
 /**
  * The main context before a prompt, from Claude Code's own figure. It has none
  * from a compaction until the next response, which is how the guard sees a
- * compaction whose own events never reach it, as on a managed machine.
+ * compaction whose own events never reach it, as on a managed machine. Returns
+ * whether Claude Code calls the prompt cache warm, when it says.
  */
-async function readMainContext($: Api): Promise<void> {
+async function readMainContext($: Api): Promise<boolean | undefined> {
   try {
     const usage = await $.session.usage()
     if (usage.context.tokens !== undefined) observeMainContext(session, config, usage.context.tokens)
@@ -637,8 +648,10 @@ async function readMainContext($: Api): Promise<void> {
       observeCompaction(session)
       await refreshStatus($)
     }
+    return usage.promptCache?.isWarm
   } catch {
     // Keep the last figure a response reported.
+    return undefined
   }
 }
 
@@ -774,6 +787,7 @@ async function simulation($: Api, rule: SimulatedRule, now: number): Promise<str
     return `${aside} The guard would ask:\n\n${verdict.question}\nOptions: ${verdict.options.join(' · ')}`
   }
   if (verdict.kind === 'deny') return `${aside} Claude would read this refusal:\n\n${verdict.message}`
+  if (verdict.kind === 'compact-then-send') return `${aside} A prompt you send would wait for a compaction:\n\n${verdict.message}`
   if (verdict.kind === 'drop') return `${aside} A prompt you send would be held:\n\n${verdict.message}`
   return `${opening}: with your settings, this rule would not trip.`
 }
@@ -819,6 +833,7 @@ async function compactThenSend($: Api, typed: Typed, sendAgain: boolean): Promis
   // Sending at full size after a failed compaction is the one thing the user chose against.
   const failed = await compact($)
   if (failed !== undefined) {
+    session.compactFailed = true
     if (sendAgain) await putBack($, text)
     $.ui.log(`could not compact (${failed}), so your prompt is back in the input box.`)
     return

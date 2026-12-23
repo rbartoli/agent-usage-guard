@@ -31,6 +31,8 @@ export type WorldOptions = {
   onSpawn?: () => Promise<void>
   /** What `$.session.usage()` reports for the main context. */
   contextTokens?: number
+  /** Whether `$.session.usage()` calls the prompt cache warm; it leaves the cache out until a response. */
+  cacheWarm?: boolean
   /** `$.command.run()` rejects, as for a command only a person may run. */
   commandFails?: boolean
   /** `$.agent.list()` fails, as on an engine error. */
@@ -114,7 +116,7 @@ export function world(on: On, options: WorldOptions = {}): World {
   on('session.id', () => ({ value: w.sessionId }))
   on('session.messages', () => ({ value: w.transcript.map((m) => ({ ...m, toolUses: [] })) }) as never)
   on('session.usage', () => ({
-    value: { startedAt: T0, context: { window: 1_000_000, ...(contextTokens === undefined ? {} : { tokens: contextTokens }) }, rateLimits: [] },
+    value: { startedAt: T0, context: { window: 1_000_000, ...(contextTokens === undefined ? {} : { tokens: contextTokens }) }, rateLimits: [], ...(options.cacheWarm === undefined ? {} : { promptCache: { isWarm: options.cacheWarm, ttl: '1h' } }) },
   }))
   on('session.compact', () => {
     w.compactions += 1

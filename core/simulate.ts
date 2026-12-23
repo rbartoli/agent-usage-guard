@@ -3,7 +3,7 @@
 
 import { type AgentRequest, agentGate } from './agents.ts'
 import type { Config } from './config.ts'
-import { promptGate } from './prompts.ts'
+import { type CompactThenSend, promptGate } from './prompts.ts'
 import { type LimitReading, MAIN, loopOf, newSession } from './state.ts'
 import { scheduleGate, toolGate } from './tools.ts'
 import type { Verdict } from './verdict.ts'
@@ -29,7 +29,7 @@ const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 
 /** The verdict `rule` gives on state built to trip it, as a session where `canAsk` holds would see it. */
-export function simulate(rule: SimulatedRule, config: Config, now: number, canAsk: boolean): Verdict {
+export function simulate(rule: SimulatedRule, config: Config, now: number, canAsk: boolean): Verdict | CompactThenSend {
   const state = newSession('simulation', canAsk)
   const agent: AgentRequest = { loop: MAIN, depth: 1, resume: false }
   const fiveHour = (percent: number, at = now): LimitReading => ({ at, kind: 'five_hour', percent, resetsAt: now + 3 * HOUR })
@@ -72,10 +72,10 @@ export function simulate(rule: SimulatedRule, config: Config, now: number, canAs
       return toolGate(state, config, now, { loop: MAIN, tool: 'Read', fingerprint: 'simulated', label: 'this conversation' })
     case 'prompt-context':
       main.context = config.contextHard + 20_000
-      return promptGate(state, [], config, now, { source: 'user', text: '' })
+      return promptGate(state, [], config, now, { source: 'user', text: '', resendable: true })
     case 'dormant':
       main.context = Math.min(config.dormantContext + 10_000, config.contextHard - 1)
       state.dormantResumes = Array.from({ length: config.dormantMax }, () => now - MINUTE)
-      return promptGate(state, [], config, now, { source: 'user', text: '', idleMs: config.dormantMs + HOUR })
+      return promptGate(state, [], config, now, { source: 'user', text: '', idleMs: config.dormantMs + HOUR, resendable: true })
   }
 }

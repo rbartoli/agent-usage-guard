@@ -18,6 +18,10 @@ export type PromptRequest = {
   text: string
   /** Time since the session's last model response, when known. */
   idleMs?: number
+  /** The harness says the prompt cache is still warm, so idle time doesn't matter. */
+  cacheWarm?: boolean
+  /** False for a prompt that sending it again would change. */
+  resendable: boolean
 }
 
 const PROMPT_COMPACT = 'Compact, then send'
@@ -44,7 +48,7 @@ export function promptGate(
   config: Config,
   now: number,
   request: PromptRequest,
-): Verdict {
+): Verdict | CompactThenSend {
   if (!config.enabled || request.source === 'other') return ALLOW
   const context = state.loops[MAIN]?.context
   if (context === undefined || overrideCovers(state, now, 'context')) return withNotes(state, peers, config, now, context)
@@ -59,9 +63,13 @@ export function promptGate(
   }
 
   const idle = request.idleMs
-  if (idle !== undefined && idle >= config.dormantMs && context >= config.dormantContext) {
+  if (idle !== undefined && idle >= config.dormantMs && request.cacheWarm !== true && context >= config.dormantContext) {
     const detail = `this session was idle for ${duration(idle)}, so its prompt cache has likely expired and this request re-writes about ${tokens(context)} tokens`
     if (state.canAsk && request.source === 'user') {
+      if (!config.dormantAsk && state.compactFailed !== true) {
+        const first = compactFirst('dormant', detail, request.resendable)
+        return { ...first, message: `${first.message} To send a prompt at full size instead, run /agent-guard allow context first.` }
+      }
       return promptAsk('dormant', `${sentence(detail)}. Send this prompt?`, detail)
     }
     const recent = countOnMachine(state, peers, 'dormantResumes', now, config.windowMs)
@@ -76,7 +84,7 @@ export function promptGate(
   return withNotes(state, peers, config, now, context)
 }
 
-/** The user chose to compact first: drop the prompt, compact, then send it, or leave it in the input box when `resend` is false. */
+/** Compact first, by the user's choice or the dormant rule: drop the prompt, compact, then send it, or leave it in the input box when `resend` is false. */
 export type CompactThenSend = { kind: 'compact-then-send'; rule: Rule; message: string; resend: boolean }
 
 export type PromptOutcome = Allow | Drop | CompactThenSend
@@ -87,17 +95,19 @@ export type PromptOutcome = Allow | Drop | CompactThenSend
  */
 export function resolvePromptAsk(state: SessionState, ask: Ask, answer: string | undefined, resendable: boolean): PromptOutcome {
   const trip = ask.trips[0]!
-  if (answer === PROMPT_COMPACT) {
-    const then = resendable
-      ? 'your prompt is sent once that finishes'
-      : 'your prompt is back in the input box, to send once that finishes, as sending it for you would drop its images and @ mentions'
-    return { kind: 'compact-then-send', rule: trip.rule, message: `${SIGNATURE}: compacting first, because ${trip.detail}; ${then}.`, resend: resendable }
-  }
+  if (answer === PROMPT_COMPACT) return compactFirst(trip.rule, trip.detail, resendable)
   if (answer === PROMPT_SEND) {
     if (trip.rule === 'prompt-context') state.leases['prompt-context'] = Number.MAX_SAFE_INTEGER
     return ALLOW
   }
   return drop(trip.rule, 'cancelled; your prompt is back in the input box.')
+}
+
+function compactFirst(rule: Rule, detail: string, resendable: boolean): CompactThenSend {
+  const then = resendable
+    ? 'your prompt is sent once that finishes'
+    : 'your prompt is back in the input box, to send once that finishes, as sending it for you would drop its images and @ mentions'
+  return { kind: 'compact-then-send', rule, message: `${SIGNATURE}: compacting first, because ${detail}; ${then}.`, resend: resendable }
 }
 
 function promptAsk(rule: 'prompt-context' | 'dormant', question: string, detail: string): Ask {

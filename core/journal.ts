@@ -10,6 +10,7 @@ export type JournalEvent =
   | 'answer' // the user answered (or dismissed) a question
   | 'deny' // a model-facing refusal
   | 'drop' // a prompt was held
+  | 'compact' // a prompt was held to compact first, without asking
   | 'override' // /agent-guard allow or pause
   | 'limit' // a plan window crossed an ask or deny threshold
   | 'note' // Claude was told to wind down
@@ -65,7 +66,7 @@ export function splitJournalKeys(keys: readonly string[], now: number, days: num
   return split
 }
 
-const EVENTS: ReadonlySet<string> = new Set(['ask', 'answer', 'deny', 'drop', 'override', 'limit', 'note', 'lockout'])
+const EVENTS: ReadonlySet<string> = new Set(['ask', 'answer', 'deny', 'drop', 'compact', 'override', 'limit', 'note', 'lockout'])
 const ANSWERS: ReadonlySet<string> = new Set(['allow', 'compact', 'refuse', 'cancel', 'dismiss', 'unavailable'])
 const BUCKETS: ReadonlySet<string> = new Set(['<150k', '150-300k', '300-400k', '400-500k', '>=500k'])
 const TOKEN_BUCKETS: ReadonlySet<string> = new Set(['<10M', '10-15M', '15-20M', '20-30M', '30-50M', '50-100M', '>=100M'])
@@ -130,6 +131,9 @@ export function formatReport(rows: readonly JournalRow[], now: number, days: num
   if (limits.length > 0) lines.push(`Plan windows past a threshold: ${windowsPast(limits)}`)
   const windDowns = recent.filter((r) => r.ev === 'note' && r.rule === 'wind-down')
   if (windDowns.length > 0) lines.push(`Wind-down notes: ${windDowns.length} in ${count(new Set(windDowns.map((r) => r.s)).size, 'session')}`)
+
+  const compacted = recent.filter((r) => r.ev === 'compact')
+  if (compacted.length > 0) lines.push(`Compacted before a prompt, without asking: ${compacted.length} in ${count(new Set(compacted.map((r) => r.s)).size, 'session')}`)
 
   const perRule = byRule(recent)
   if (perRule.size > 0) {

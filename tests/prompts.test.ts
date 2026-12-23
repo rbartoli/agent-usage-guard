@@ -197,15 +197,62 @@ describe('heavy prompt', () => {
 })
 
 describe('dormant resume', () => {
-  test('a heavy session resumed two hours after it was last active asks before re-writing its cache', async ($, on) => {
-    const w = world(on, { answers: ['Send anyway'], contextTokens: 200_000 })
+  test('a heavy session resumed two hours after it was last active compacts first, without asking, then sends the prompt', async ($, on) => {
+    const w = world(on, { contextTokens: 200_000 })
     await start($, w, true)
     await respond($, w, 200_000)
     await $.session.end({ reason: 'exit' } as never)
     await w.clock.advance(2 * HOUR)
     await $.classic.SessionStart({ source: 'resume', transcript_path: '/t.jsonl' } as never)
+    expect(await $.prompt.submit(typed('continue'))).toEqual({
+      drop: 'agent-usage-guard: compacting first, because this session was idle for 2 h, so its prompt cache has likely expired and this request re-writes about 200k tokens; your prompt is sent once that finishes. To send a prompt at full size instead, run /agent-guard allow context first.',
+    })
+    await w.clock.settle()
+    expect(w.questions).toEqual([])
+    expect(w.compactions).toBe(1)
+    expect(w.submits).toEqual([expect.objectContaining({ text: 'continue' })])
+    expect(journalRows(w).filter((r) => r.rule === 'dormant')).toEqual([expect.objectContaining({ ev: 'compact', ctx: '150-300k' })])
+  })
+
+  test('with AGENT_GUARD_DORMANT_ASK=1 it asks before re-writing the cache', async ($, on) => {
+    const w = world(on, { answers: ['Send anyway'], contextTokens: 200_000, env: { AGENT_GUARD_DORMANT_ASK: '1' } })
+    await start($, w, true)
+    await respond($, w, 200_000)
+    await w.clock.advance(2 * HOUR)
     expect(await $.prompt.submit(typed('continue'))).toEqual({ text: 'continue' })
     expect(w.questions[0]).toBe('This session was idle for 2 h, so its prompt cache has likely expired and this request re-writes about 200k tokens. Send this prompt?')
+    expect(w.compactions).toBe(0)
+  })
+
+  test('after a compaction that failed it asks, so a prompt can always be sent', async ($, on) => {
+    const w = world(on, { answers: ['Send anyway'], contextTokens: 200_000, compactResult: () => ({ skip: 'a PreCompact hook blocked it' }) })
+    await start($, w, true)
+    await respond($, w, 200_000)
+    await w.clock.advance(2 * HOUR)
+    await $.prompt.submit(typed('continue'))
+    await w.clock.settle()
+    expect(w.draft).toBe('continue')
+    expect(await $.prompt.submit(typed('continue'))).toEqual({ text: 'continue' })
+    expect(w.questions).toHaveLength(1)
+  })
+
+  test('/agent-guard allow context sends it at full size', async ($, on) => {
+    const w = world(on, { contextTokens: 200_000 })
+    await start($, w, true)
+    await respond($, w, 200_000)
+    await w.clock.advance(2 * HOUR)
+    await $.command.run({ command: 'agent-guard', args: 'allow context', origin: { kind: 'composer' } } as never)
+    expect(await $.prompt.submit(typed('continue'))).toEqual({ text: 'continue' })
+    expect(w.compactions).toBe(0)
+  })
+
+  test('a session whose cache Claude Code still calls warm is left alone', async ($, on) => {
+    const w = world(on, { contextTokens: 200_000, cacheWarm: true })
+    await start($, w, true)
+    await respond($, w, 200_000)
+    await w.clock.advance(2 * HOUR)
+    expect(await $.prompt.submit(typed('continue'))).toEqual({ text: 'continue' })
+    expect(w.compactions).toBe(0)
   })
 
   test("a heavy session Claude Code compacted while idle is not asked", async ($, on) => {

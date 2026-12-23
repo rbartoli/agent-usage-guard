@@ -86,6 +86,8 @@ export type SessionState = {
   /** A Stop hook reopened the current turn, so "end the turn" cannot clear a block. */
   reopened: boolean
   dormantResumes: number[]
+  /** Compacting a dormant session failed, so its next prompt asks instead: it must stay possible to send one. */
+  compactFailed?: boolean
 }
 
 /** What one session publishes for the others: counts, never content. */

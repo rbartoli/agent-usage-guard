@@ -45,9 +45,11 @@ export type Config = {
   journalDays: number
   /** Haiku agents stay out of the running and starts counts. */
   haikuExempt: boolean
+  /** Ask before a dormant heavy resume instead of compacting it. */
+  dormantAsk: boolean
 }
 
-type Field = Exclude<keyof Config, 'enabled' | 'journal' | 'haikuExempt'>
+type Field = Exclude<keyof Config, 'enabled' | 'journal' | 'haikuExempt' | 'dormantAsk'>
 
 type Spec = {
   field: Field
@@ -84,12 +86,12 @@ export const SPECS: readonly Spec[] = [
   { field: 'journalDays', env: 'AGENT_GUARD_JOURNAL_DAYS', default: 90, min: 1, max: 3650, scale: 1 },
 ]
 
-export const SWITCHES = { enabled: 'AGENT_GUARD', journal: 'AGENT_GUARD_JOURNAL', haikuExempt: 'AGENT_GUARD_HAIKU_EXEMPT' } as const
+export const SWITCHES = { enabled: 'AGENT_GUARD', journal: 'AGENT_GUARD_JOURNAL', haikuExempt: 'AGENT_GUARD_HAIKU_EXEMPT', dormantAsk: 'AGENT_GUARD_DORMANT_ASK' } as const
 
 const OFF = new Set(['0', 'false', 'off', 'no'])
 
 export function defaultConfig(): Config {
-  const config = { enabled: true, journal: true, haikuExempt: true } as Config
+  const config = { enabled: true, journal: true, haikuExempt: true, dormantAsk: false } as Config
   for (const spec of SPECS) config[spec.field] = spec.default * spec.scale
   return config
 }

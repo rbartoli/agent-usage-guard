@@ -25,6 +25,7 @@ export function observeResponse(state: SessionState, config: Config, now: number
   const context = contextOf(usage)
   setContext(state, config, loop, context)
   loopOf(state, loop).activeAt = now
+  if (loop === MAIN) delete state.compactFailed
   const agent = state.agents[loop]
   if (!agent) return
   agent.running = true
