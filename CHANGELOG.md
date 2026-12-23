@@ -1,7 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.2.2 — 2026-12-23
 
+- **Behaviour change: the depth rule covers only agent-team teammates.**
+  Claude Code's own nesting limit (`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`)
+  already stops subagents, resumed subagents and workflow agents from
+  nesting past it, so the guard duplicated it there; it does not stop
+  teammates, which the guard still refuses past `AGENT_GUARD_DEPTH_MAX`, along
+  with any agent under one. **If you don't set the native variable,
+  ordinary subagents go from no nesting to Claude Code's default of three
+  layers.** To keep them from starting their own agents, add
+  `"CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"` to `env` in `settings.json`.
 - **Allowing the subagent token budget lasts an hour.** It lasted 10
   minutes, the rule's own window, so a busy hour of agents asked again at
   each burst: over 30 days of use the question came 29 times and was allowed
@@ -10,16 +19,45 @@
   meanwhile. The journal now records how many subagent tokens each agent
   question counted, as a bucket such as `10-15M`, and the report shows them,
   so the 10M default can be set from data.
+- **An approval counts from your answer.** The time an agent limit stays
+  lifted started when the question appeared, so a question left open used up
+  the approval. Over four days of use, 4 of 8 approvals of the subagent token
+  budget lost 24 to 57 minutes, one was asked again 15 minutes after the
+  answer, and 2 of 22 approvals of the 10-minute limits had run out before
+  the answer came. The question now says how long allowing lasts ("for 10
+  min"), as the end time isn't known until you answer. An approval near a plan
+  limit still ends when that window resets.
 - **The report no longer loses a question asked during a parallel batch of
   agents.** When a session's first journal write of the day started while
   another was under way, as when the agent question opens and the agents
   held behind it are refused at the same moment, each loaded the day's rows
   and the last load wrote over the first's row. The question was lost and
   its answer kept, so a 30-day report showed concurrency with 7 asks and 13
-  answers. Journal writes now run one after another.
+  answers. Journal writes now run one after another. Rows written before the
+  fix still hold such answers, and the report counts the question each one
+  answered.
 - **The report counts "Compact, then send" apart from "send anyway".** Both
   were counted as allowed, so a question that led you to compact read as one
-  you waved through. Each rule now shows `allowed / compacted / declined`.
+  you waved through.
+- **Each rule's question counts add up.** A rule shows
+  `allowed / compacted / declined / no answer`, and the four sum to its asks.
+  A question that could not be shown, or that has no answer recorded, was
+  left out of every column, so tool-budget read 57 asks over 56 outcomes.
+- **The report counts plan windows, not sessions, past 80% and 95%.** Every
+  session recorded the threshold it found passed, so one weekly window at 80%
+  read as "weekly 80% ×293". Limit rows now record which window they belong
+  to, and the report counts each window once. Rows from before this release
+  don't name it: they are left out, and the line says how many.
+- **The lockout list says it shows the latest 5**, so 6 lockouts above 5
+  dates no longer reads as one missing. Context and subagent-token buckets
+  read smallest first instead of most frequent first.
+- **The README explains Claude Code's "haven't used lately" tip.** Two
+  weeks after install, Claude Code lists the guard under Not used recently
+  and suggests disabling it, because it doesn't count a mod's hooks or
+  commands as use. Reported as anthropics/claude-code#110537 with a repro;
+  the guard's entry stayed at zero uses for 765 sessions.
+- **The README gives Claude Code's new cap on concurrent subagents:** 64, or
+  32 with 4 GB of memory or less. It was 20 until Claude Code 2.1.349.
 
 ## 1.2.1 — 2026-11-10
 

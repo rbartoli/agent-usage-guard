@@ -54,12 +54,33 @@ describe('agent gate', () => {
     for (let i = 0; i < 4; i++) await spawn($, w)
     expect((await spawn($, w)).agentId).toBeDefined()
     expect(w.questions).toHaveLength(1)
-    expect(w.questions[0]).toMatch(/^4 agents are running on this machine \(limit 4\)\. Allowing lifts this limit until \d\d:\d\d\. Start this agent\?$/)
+    expect(w.questions[0]).toMatch(/^4 agents are running on this machine \(limit 4\)\. Allowing lifts this limit for 10 min\. Start this agent\?$/)
     expect(w.options[0]).toEqual(['Allow', "Don't start it"])
     expect((await spawn($, w)).agentId).toBeDefined()
     expect(w.questions).toHaveLength(1)
     const answers = journalRows(w).filter((r) => r.ev === 'answer')
     expect(answers).toEqual([expect.objectContaining({ rule: 'concurrency', answer: 'allow' })])
+  })
+
+  test('an approval given late still lifts the limit for its full time from the answer', async ($, on) => {
+    let openFor = 23 * MINUTE
+    const w = world(on, {
+      answers: ['Allow', 'Allow'],
+      env: { AGENT_GUARD_PEER_TTL_SECONDS: '86400' }, // the agents stay running through the wait
+      questionHeld: async () => {
+        await w.clock.advance(openFor)
+        openFor = 0
+      },
+    })
+    await start($, w, true)
+    for (let i = 0; i < 4; i++) await spawn($, w)
+    expect((await spawn($, w)).agentId).toBeDefined()
+    await w.clock.advance(9 * MINUTE)
+    expect((await spawn($, w)).agentId).toBeDefined()
+    expect(w.questions).toHaveLength(1)
+    await w.clock.advance(2 * MINUTE)
+    await spawn($, w)
+    expect(w.questions).toHaveLength(2)
   })
 
   test('declining refuses this agent and the next without asking twice, and the wording escalates', async ($, on) => {
@@ -138,20 +159,48 @@ describe('agent gate', () => {
     expect(results.filter((r) => r.deny !== undefined)).toHaveLength(1)
   })
 
-  test('a subagent cannot start agents of its own', async ($, on) => {
+  test("a subagent's own agents are left to Claude Code's nesting limit", async ($, on) => {
     const w = world(on)
     await start($, w, true)
     const first = await spawn($, w)
     const nested = await spawn($, w, String(first.agentId))
-    expect(String(nested.deny)).toMatch(/subagents may not start agents of their own here \(depth limit 1\)/)
+    expect(nested.agentId).toBeDefined()
+    expect((await spawn($, w, String(nested.agentId))).agentId).toBeDefined()
+    expect((await spawn($, w, undefined, { workflow: { runId: 'r' }, parentAgentId: String(nested.agentId) })).agentId).toBeDefined()
+  })
+
+  test('a teammate cannot start agents of its own', async ($, on) => {
+    const w = world(on)
+    await start($, w, true)
+    const mate = await spawn($, w, undefined, { isTeammate: true, name: 'reviewer' })
+    expect(mate.agentId).toBeDefined()
+    const nested = await spawn($, w, String(mate.agentId))
+    expect(String(nested.deny)).toMatch(/a teammate, or an agent under one, may not start agents of its own here \(depth limit 1\)/)
     expect(w.questions).toEqual([])
   })
 
-  test('AGENT_GUARD_DEPTH_MAX=2 allows one level of nesting', async ($, on) => {
+  test('nor can an agent under a teammate, past AGENT_GUARD_DEPTH_MAX', async ($, on) => {
     const w = world(on, { env: { AGENT_GUARD_DEPTH_MAX: '2' } })
     await start($, w, true)
+    const mate = await spawn($, w, undefined, { isTeammate: true, name: 'reviewer' })
+    const helper = await spawn($, w, String(mate.agentId))
+    expect(helper.agentId).toBeDefined()
+    expect(String((await spawn($, w, String(helper.agentId))).deny)).toMatch(/\(depth limit 2\)/)
+  })
+
+  test('a teammate the guard did not see start is still a teammate', async ($, on) => {
+    const w = world(on)
+    await start($, w, true)
+    // Started before the guard loaded, as after /reload-plugins.
+    w.agents.push({ id: 'mate-0', teammateId: 'reviewer@team' })
+    expect(String((await spawn($, w, 'mate-0')).deny)).toMatch(/depth limit 1/)
+  })
+
+  test("when the agent list can't be read, every nested agent is held to the depth limit", async ($, on) => {
+    const w = world(on, { agentListFails: true })
+    await start($, w, true)
     const first = await spawn($, w)
-    expect((await spawn($, w, String(first.agentId))).agentId).toBeDefined()
+    expect(String((await spawn($, w, String(first.agentId))).deny)).toMatch(/: an agent may not start agents of its own here \(depth limit 1\)/)
   })
 
   test('the 13th start in ten minutes trips the rolling budget, counting starts that have finished', async ($, on) => {
@@ -217,7 +266,7 @@ describe('agent gate', () => {
     await burst()
     expect((await burst()).agentId).toBeDefined()
     expect(w.questions).toHaveLength(1)
-    expect(w.questions[0]).toMatch(/subagents processed 12M tokens in the last 10 min \(limit 10M\)\. Allowing lifts this limit until 13:00\./i)
+    expect(w.questions[0]).toMatch(/subagents processed 12M tokens in the last 10 min \(limit 10M\)\. Allowing lifts this limit for 1 h\./i)
     await w.clock.advance(30 * MINUTE)
     await burst()
     expect((await spawn($, w)).agentId).toBeDefined()
@@ -228,6 +277,35 @@ describe('agent gate', () => {
     expect(w.questions).toHaveLength(2)
     const asks = journalRows(w).filter((r) => r.ev === 'ask')
     expect(asks).toEqual([expect.objectContaining({ rule: 'agent-tokens', tok: '10-15M' }), expect.objectContaining({ rule: 'agent-tokens', tok: '10-15M' })])
+  })
+
+  test('an allowed subagent token budget lasts the hour from the answer, however long the question stayed open', async ($, on) => {
+    let openFor = 47 * MINUTE
+    const w = world(on, {
+      answers: ['Allow', 'Allow'],
+      questionHeld: async () => {
+        await w.clock.advance(openFor)
+        openFor = 0
+      },
+    })
+    await start($, w, true)
+    const burst = async (): Promise<void> => {
+      const agent = await spawn($, w)
+      await respond($, w, 6_000_000, String(agent.agentId))
+      await respond($, w, 6_000_000, String(agent.agentId))
+      await $.turn.complete({ turnId: 'x', answer: '', durationMs: 1, isAborted: false, reason: 'answer', agentId: String(agent.agentId) } as never)
+    }
+    await burst()
+    await burst()
+    expect(w.questions).toHaveLength(1)
+    await w.clock.advance(50 * MINUTE)
+    await burst()
+    expect((await spawn($, w)).agentId).toBeDefined()
+    expect(w.questions).toHaveLength(1)
+    await w.clock.advance(11 * MINUTE)
+    await burst()
+    await spawn($, w)
+    expect(w.questions).toHaveLength(2)
   })
 
   test('a store that stops saving shows in the status line and the status, until a save works again', async ($, on) => {
@@ -318,7 +396,7 @@ describe('plan-window gate', () => {
     await start($, w, true)
     await $.session.measure(measure(82) as never)
     expect((await spawn($, w)).agentId).toBeDefined()
-    expect(w.questions[0]).toMatch(/the 5-hour window is 82% used/i)
+    expect(w.questions[0]).toMatch(/the 5-hour window is 82% used.*Allowing lifts this limit until \d\d:\d\d\./i)
     await $.session.measure(measure(90) as never)
     await w.clock.advance(30 * MINUTE)
     await $.turn.complete({ turnId: 'x', answer: '', durationMs: 1, isAborted: false, reason: 'answer', agentId: 'agent-1' } as never)
@@ -400,7 +478,7 @@ describe('plan-window gate', () => {
     await $.session.measure(measure(81) as never)
     await $.session.measure(measure(83) as never)
     const crossings = journalRows(w).filter((r) => r.ev === 'limit')
-    expect(crossings).toEqual([expect.objectContaining({ kind: 'five_hour', pct: 81, rule: '80%' })])
+    expect(crossings).toEqual([expect.objectContaining({ kind: 'five_hour', pct: 81, rule: '80%', resets: Date.parse('2027-01-15T15:00:00.000Z') })])
   })
 })
 
@@ -408,7 +486,7 @@ describe('agent fuse and overrides', () => {
   test('five refused agent calls pause spawns for the fuse period without asking', async ($, on) => {
     const w = world(on)
     await start($, w, true)
-    const first = await spawn($, w)
+    const first = await spawn($, w, undefined, { isTeammate: true })
     for (let i = 0; i < 4; i++) await spawn($, w, String(first.agentId))
     const fifth = await spawn($, w, String(first.agentId))
     expect(String(fifth.deny)).toMatch(/agent spawns in this session are paused until \d\d:\d\d/)
@@ -422,7 +500,7 @@ describe('agent fuse and overrides', () => {
   test('resume clears a burning fuse, so declined questions really ask again', async ($, on) => {
     const w = world(on, { answers: ['Allow'] })
     await start($, w, true)
-    const first = await spawn($, w)
+    const first = await spawn($, w, undefined, { isTeammate: true })
     for (let i = 0; i < 5; i++) await spawn($, w, String(first.agentId))
     expect(String((await spawn($, w)).deny)).toMatch(/paused until/)
     await $.command.run({ command: 'agent-guard', args: 'resume', origin: TYPED } as never)
