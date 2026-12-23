@@ -68,7 +68,8 @@ A verdict is one of:
   person and hands the answer to `resolveAgentAsk` (a verdict),
   `resolveHeavyAsk` (a verdict, plus whether to compact after the turn) or
   `resolvePromptAsk` (a verdict, or `compact-then-send`), and carries out what
-  comes back. A prompt allowed after its question still owes Claude the notes
+  comes back. `promptGate` returns `compact-then-send` by itself for a dormant
+  heavy session, with no question. A prompt allowed after its question still owes Claude the notes
   the gate held back; `promptNotes(...)` returns them. A harness with nobody to
   ask sets `state.canAsk = false`, and the core then refuses instead of asking.
 

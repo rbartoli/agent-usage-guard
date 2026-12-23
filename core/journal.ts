@@ -132,6 +132,8 @@ export function formatReport(rows: readonly JournalRow[], now: number, days: num
   const windDowns = recent.filter((r) => r.ev === 'note' && r.rule === 'wind-down')
   if (windDowns.length > 0) lines.push(`Wind-down notes: ${windDowns.length} in ${count(new Set(windDowns.map((r) => r.s)).size, 'session')}`)
 
+  const paced = recent.filter((r) => r.ev === 'note' && r.rule === 'weekly-pace')
+  if (paced.length > 0) lines.push(`Weekly pace notes: ${paced.length} in ${count(new Set(paced.map((r) => r.resets)).size, 'week')}`)
   const compacted = recent.filter((r) => r.ev === 'compact')
   if (compacted.length > 0) lines.push(`Compacted before a prompt, without asking: ${compacted.length} in ${count(new Set(compacted.map((r) => r.s)).size, 'session')}`)
 

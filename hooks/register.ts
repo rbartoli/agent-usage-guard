@@ -293,10 +293,15 @@ export function register(on: On): void {
       return { drop: message }
     }
     const woundDown = session.windDown
+    const pacedFor = session.pacedFor
     const send = async (note: string | undefined) => {
       if (session.windDown && !woundDown) {
         const limit = highestLimit(session, peers, now)
         await journal($, now, { ev: 'note', rule: 'wind-down', ...(limit ? { kind: limit.kind, pct: limit.percent } : {}) })
+      }
+      if (session.pacedFor !== pacedFor) {
+        const week = session.limits.seven_day
+        await journal($, now, { ev: 'note', rule: 'weekly-pace', kind: week?.kind, pct: week?.percent, resets: session.pacedFor })
       }
       return note ? next({ ...e, context: [...(e.context ?? []), note] }) : next(e)
     }
@@ -484,6 +489,7 @@ async function loadConfig($: Api): Promise<void> {
     AGENT_GUARD_LIMIT_ASK_PERCENT: await $.env.get('AGENT_GUARD_LIMIT_ASK_PERCENT'),
     AGENT_GUARD_LIMIT_DENY_PERCENT: await $.env.get('AGENT_GUARD_LIMIT_DENY_PERCENT'),
     AGENT_GUARD_BURN_PERCENT: await $.env.get('AGENT_GUARD_BURN_PERCENT'),
+    AGENT_GUARD_WEEKLY_PACE_PERCENT: await $.env.get('AGENT_GUARD_WEEKLY_PACE_PERCENT'),
     AGENT_GUARD_CONTEXT_WARN: await $.env.get('AGENT_GUARD_CONTEXT_WARN'),
     AGENT_GUARD_CONTEXT_HARD: await $.env.get('AGENT_GUARD_CONTEXT_HARD'),
     AGENT_GUARD_TOOL_CONTEXT: await $.env.get('AGENT_GUARD_TOOL_CONTEXT'),

@@ -288,6 +288,42 @@ describe('dormant resume', () => {
   })
 })
 
+describe('weekly pace', () => {
+  const DAY = 24 * HOUR
+  /** The week that resets five days from T0, so two of its days are gone. */
+  const week = (percent: number, resetsAt = T0 + 5 * DAY) =>
+    ({ context: { window: 1_000_000 }, rateLimits: [{ kind: 'seven_day', percentUsed: percent, resetsAt: new Date(resetsAt).toISOString() }], changed: ['rateLimits'] }) as never
+
+  test('a week on pace to run out days early shows in the status line, and Claude hears it once', async ($, on) => {
+    const w = world(on)
+    await start($, w, true)
+    await $.session.measure(week(40)) // 40% in 2 days: full after 5, two days early
+    expect(w.statuses.at(-1)).toMatch(/^week runs out \w{3} \d\d:\d\d at this pace \(40% used, resets \w{3} \d\d:\d\d\)$/)
+    const first = (await $.prompt.submit(typed('a'))) as Record<string, unknown>
+    expect(first.context).toEqual([expect.stringMatching(/^agent-usage-guard: the weekly window is 40% used and at this pace runs out .+ smaller model where the task allows/)])
+    expect(await $.prompt.submit(typed('b'))).toEqual({ text: 'b' })
+    expect(w.questions).toEqual([])
+    expect(journalRows(w).filter((r) => r.ev === 'note')).toEqual([expect.objectContaining({ rule: 'weekly-pace', kind: 'seven_day', pct: 40, resets: T0 + 5 * DAY })])
+  })
+
+  test('an even week, one that ends within a day of its reset, and a small share say nothing', async ($, on) => {
+    const w = world(on)
+    await start($, w, true)
+    for (const percent of [28, 33, 19]) {
+      await $.session.measure(week(percent))
+      expect(await $.prompt.submit(typed('a'))).toEqual({ text: 'a' })
+    }
+    expect(w.statuses.filter(Boolean)).toEqual([])
+  })
+
+  test('AGENT_GUARD_WEEKLY_PACE_PERCENT=101 turns it off', async ($, on) => {
+    const w = world(on, { env: { AGENT_GUARD_WEEKLY_PACE_PERCENT: '101' } })
+    await start($, w, true)
+    await $.session.measure(week(60))
+    expect(await $.prompt.submit(typed('a'))).toEqual({ text: 'a' })
+  })
+})
+
 describe('context warning', () => {
   test('Claude is told once when the context passes 300k', async ($, on) => {
     const w = world(on, { contextTokens: 310_000 })

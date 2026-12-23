@@ -20,6 +20,8 @@ export type Config = {
   limitDenyPercent: number
   /** Plan-window points burned within one window that make new agents ask. */
   burnPercent: number
+  /** Weekly percentage from which a pace that runs out a day or more early is pointed out. */
+  weeklyPacePercent: number
   /** Context at which Claude is told, once, to keep the turn bounded. */
   contextWarn: number
   /** Context at which a prompt needs the user's approval before it is sent. */
@@ -72,6 +74,7 @@ export const SPECS: readonly Spec[] = [
   { field: 'limitAskPercent', env: 'AGENT_GUARD_LIMIT_ASK_PERCENT', default: 80, min: 1, max: 100, scale: 1 },
   { field: 'limitDenyPercent', env: 'AGENT_GUARD_LIMIT_DENY_PERCENT', default: 95, min: 1, max: 101, scale: 1 },
   { field: 'burnPercent', env: 'AGENT_GUARD_BURN_PERCENT', default: 20, min: 1, max: 101, scale: 1 },
+  { field: 'weeklyPacePercent', env: 'AGENT_GUARD_WEEKLY_PACE_PERCENT', default: 20, min: 1, max: 101, scale: 1 },
   { field: 'contextWarn', env: 'AGENT_GUARD_CONTEXT_WARN', default: 300_000, min: 1, max: 1e9, scale: 1 },
   { field: 'contextHard', env: 'AGENT_GUARD_CONTEXT_HARD', default: 500_000, min: 1, max: 1e9, scale: 1 },
   { field: 'toolContext', env: 'AGENT_GUARD_TOOL_CONTEXT', default: 400_000, min: 1, max: 1e9, scale: 1 },

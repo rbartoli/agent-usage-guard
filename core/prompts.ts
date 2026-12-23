@@ -7,7 +7,8 @@
 import { highestLimit, limitDetail } from './agents.ts'
 import type { Config } from './config.ts'
 import { MAIN, type PeerRecord, type Scope, type SessionState, countOnMachine, overrideCovers } from './state.ts'
-import { count, duration, sentence, tokens } from './text.ts'
+import { weeklyPace } from './pace.ts'
+import { count, dayClock, duration, sentence, tokens } from './text.ts'
 import { ALLOW, type Allow, type Ask, type Drop, type Rule, SIGNATURE, type Verdict } from './verdict.ts'
 
 /** Who a prompt came from, as far as the guard cares. */
@@ -132,8 +133,20 @@ export function promptNotes(state: SessionState, peers: readonly PeerRecord[], c
 }
 
 function withNotes(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number, context: number | undefined): Verdict {
-  const notes = [contextWarning(state, config, context), windDown(state, peers, config, now)].filter((n) => n !== undefined)
+  const notes = [contextWarning(state, config, context), windDown(state, peers, config, now), paceNote(state, config, now)].filter((n) => n !== undefined)
   return notes.length === 0 ? ALLOW : { kind: 'allow', note: notes.join('\n') }
+}
+
+/**
+ * Tells Claude once per session and week that the weekly window runs out days
+ * early at this pace. A question would come once and be waved through; a note
+ * changes what the session's agents cost.
+ */
+function paceNote(state: SessionState, config: Config, now: number): string | undefined {
+  const pace = weeklyPace(state, config, now)
+  if (!pace || state.pacedFor === pace.resetsAt) return undefined
+  state.pacedFor = pace.resetsAt
+  return `${SIGNATURE}: the weekly window is ${pace.percent}% used and at this pace runs out ${dayClock(pace.fullAt)}, before it resets ${dayClock(pace.resetsAt)}. Until it resets, run subagents on a smaller model where the task allows, keep fan-outs small, and tell the user before a large one.`
 }
 
 /** Tells Claude once, when the context first crosses the warning threshold. */
