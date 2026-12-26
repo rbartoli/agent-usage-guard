@@ -15,6 +15,8 @@ export type AgentRequest = {
   resume: boolean
   /** It runs on Haiku: the running and starts caps leave it out. */
   cheap?: boolean
+  /** A previous run used Haiku. Keep the token budget without exempting this start. */
+  possibleHaiku?: boolean
   /**
    * `teammate` when the loop asking is a teammate or runs under one, `unknown`
    * when that could not be read. Only these are held to the depth limit:
@@ -64,7 +66,7 @@ export function agentGate(
     return refuse(state, config, now, 'limit-deny', 'limit-deny', base, true)
   }
 
-  const trips = agentTrips(state, peers, config, now, limit, request.cheap === true).filter((t) => !leased(state, t, now))
+  const trips = agentTrips(state, peers, config, now, limit, request).filter((t) => !leased(state, t, now))
   if (trips.length === 0) return ALLOW
 
   const details = join(trips.map((t) => t.detail))
@@ -133,7 +135,7 @@ function agentTrips(
   config: Config,
   now: number,
   limit: LimitReading | undefined,
-  cheap: boolean,
+  { cheap, possibleHaiku }: AgentRequest,
 ): Trip[] {
   const window = config.windowMs
   const span = duration(window)
@@ -164,7 +166,7 @@ function agentTrips(
   // judge the spend: a token count can't tell how large the plan's window is.
   // Haiku agents keep the count, as nothing else holds a run of them below 80%.
   const planKnown = state.limits.five_hour !== undefined && fiveHourReading(state, peers, now, window) !== undefined
-  const processed = planKnown && !cheap
+  const processed = planKnown && !cheap && !possibleHaiku
     ? 0
     : tokensWithin(state.agentTokens, now, window) + peers.reduce((sum, p) => sum + tokensWithin(p.agentTokens, now, window), 0)
   if (processed >= config.agentTokensMax) {
