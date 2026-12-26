@@ -35,6 +35,7 @@ import {
   defaultConfig,
   expireAgents,
   fingerprint,
+  fiveHourReading,
   formatReport,
   heldForQuestion,
   helpText,
@@ -304,19 +305,19 @@ export function register(on: On): void {
       return { drop: message }
     }
     const woundDown = session.windDown
-    const { pacedFor, burnedFor, warned } = session
+    const { pacedFor, warned } = session
     const send = async (note: string | undefined) => {
       const result = await (note ? next({ ...e, context: [...(e.context ?? []), note] }) : next(e))
       if (result.drop !== undefined) {
         // Claude never read the notes, so the next prompt still owes them.
-        Object.assign(session, { windDown: woundDown, pacedFor, burnedFor, warned })
+        Object.assign(session, { windDown: woundDown, pacedFor, warned })
         return result
       }
       if (session.windDown && !woundDown) {
         const limit = highestLimit(session, peers, now)
         await journal($, now, { ev: 'note', rule: 'wind-down', ...(limit ? { kind: limit.kind, pct: limit.percent } : {}) })
       }
-      await journalPace($, now, { pacedFor, burnedFor })
+      await journalPace($, now, pacedFor)
       return result
     }
     const verdict = await gate(now)
@@ -444,7 +445,11 @@ export function register(on: On): void {
       const { pacedFor, burnedFor } = session
       const note = agentNotes(session, peers, config, at)
       if (note === undefined) return result
-      await journalPace($, at, { pacedFor, burnedFor })
+      if (session.burnedFor !== burnedFor) {
+        const window = fiveHourReading(session, peers, at, config.windowMs)
+        await journal($, at, { ev: 'note', rule: 'burn', ...(window ? { kind: window.kind, pct: window.percent } : {}) })
+      }
+      await journalPace($, at, pacedFor)
       return { ...result, context: [...(result.context ?? []), note] }
     } finally {
       observeToolResult(session, await $.clock.now(), loop, print, Boolean(result?.isError) && !result?.deny)
@@ -1042,11 +1047,10 @@ async function journalDenial($: Api, verdict: Deny, tool: string, ctx?: string):
   await journal($, await $.clock.now(), { ev: 'deny', rule: verdict.rule, tool, ctx, n: verdict.n })
 }
 
-/** Journals the notes on pace Claude was given since `before`. */
-async function journalPace($: Api, now: number, before: Pick<SessionState, 'pacedFor' | 'burnedFor'>): Promise<void> {
-  const { five_hour: window, seven_day: week } = session.limits
-  if (session.burnedFor !== before.burnedFor) await journal($, now, { ev: 'note', rule: 'burn', ...(window ? { kind: window.kind, pct: window.percent } : {}) })
-  if (session.pacedFor !== before.pacedFor) await journal($, now, { ev: 'note', rule: 'weekly-pace', kind: week?.kind, pct: week?.percent, resets: session.pacedFor })
+/** Journals the note on the week's pace, if Claude was given one since `before`. */
+async function journalPace($: Api, now: number, before: number | undefined): Promise<void> {
+  const week = session.limits.seven_day
+  if (session.pacedFor !== before) await journal($, now, { ev: 'note', rule: 'weekly-pace', kind: week?.kind, pct: week?.percent, resets: session.pacedFor })
 }
 
 /** Appends a row to this session's journal key for the day. Never throws. */

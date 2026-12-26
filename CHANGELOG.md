@@ -25,8 +25,12 @@
   burn question locked out 11 times in 15, against 17% of all windows, so the
   signal is good, but I allowed 26 of 27 questions, and each held its agents
   until the answer. Now the status line shows the burn, and Claude is told once
-  per window, with the result of the call that starts an agent or with the next
-  prompt. Where nobody can answer, the guard still refuses new agents.
+  per window, with the result of the call that starts an agent. Where nobody
+  can answer, the guard still refuses new agents.
+- **A forecast names a time only from 50% of the 5-hour window.** Of six windows
+  with a forecast below 30%, three locked out, each more than an hour and a half
+  after the time it gave, so below 50% the guard says how far the window rose
+  instead.
 - **Behaviour change: where the 5-hour percentage is known, subagent tokens
   count only for Haiku agents.** A fixed 10M can't tell a Pro window from a Max
   one, and windows with that question alone locked out 2 times in 10, no better
