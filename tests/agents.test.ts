@@ -382,6 +382,21 @@ describe('Haiku agents', () => {
     expect(w.store.get(`peer:${SESSION_ID}`)).toMatchObject({ running: 4, starts: [T0, T0, T0, T0] })
   })
 
+  test('a type that inherited Haiku cannot inherit Opus past either cap', async ($, on) => {
+    const options = { spawnModel: 'haiku', env: { AGENT_GUARD_ROLLING_MAX: '4' } }
+    const w = world(on, options)
+    await start($, w, false)
+    const inherited = () => spawn($, w, undefined, { parentModel: options.spawnModel })
+    expect((await inherited()).agentId).toBeDefined()
+    options.spawnModel = 'opus'
+    for (let i = 0; i < 4; i++) expect((await spawn($, w, undefined, { subagentType: 'other', model: 'opus' })).agentId).toBeDefined()
+    const refused = await inherited()
+    expect(String(refused.deny)).toMatch(/4 agents are running on this machine/)
+    expect(String(refused.deny)).toMatch(/4 agents started on this machine/)
+    expect((await haiku($, w)).agentId).toBeDefined()
+    expect(w.store.get(`peer:${SESSION_ID}`)).toMatchObject({ running: 4, starts: [T0, T0, T0, T0] })
+  })
+
   test('an agent whose own definition runs it on Haiku stops counting once it starts', async ($, on) => {
     const w = world(on, { spawnModel: 'claude-haiku-4-5' })
     await start($, w, false)
@@ -728,6 +743,18 @@ describe('resumed agents', () => {
   const wake = ($: Engine, agentId: string, extra: Record<string, unknown> = {}) =>
     $.agent.spawn({ prompt: 'carry on', description: 'resume', subagentType: 'general-purpose', resume: { agentId }, ...extra } as never) as Promise<Record<string, unknown>>
   const ended = (agentId: string) => ({ turnId: 'x', answer: '', durationMs: 1, isAborted: false, reason: 'answer', agentId }) as never
+
+  test('resumes use the individual agent’s model even when the same type last inherited Haiku', async ($, on) => {
+    const w = world(on, { spawnModel: 'haiku', env: { AGENT_GUARD_ROLLING_MAX: '1' } })
+    await start($, w, false)
+    const haiku = String((await spawn($, w)).agentId)
+    const opus = String((await spawn($, w, undefined, { model: 'opus' })).agentId)
+    await $.turn.complete(ended(haiku))
+    await $.turn.complete(ended(opus))
+    expect((await wake($, haiku)).agentId).toBe(haiku)
+    expect(String((await wake($, opus)).deny)).toMatch(/1 agent started on this machine/)
+    expect(w.store.get(`peer:${SESSION_ID}`)).toMatchObject({ running: 0, starts: [T0] })
+  })
 
   test('a resume that also raises agent.spawn is judged and counted once', async ($, on) => {
     let inner: Record<string, unknown> | undefined

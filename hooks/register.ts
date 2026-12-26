@@ -115,8 +115,8 @@ let permissionMode: string | undefined
 let peers: PeerRecord[] = []
 /** Agents a SendMessage call already judged as resumes, while that call runs. */
 const gatedResumes = new Set<string>()
-/** Agent types whose own definition last ran them on Haiku. */
-const haikuTypes = new Set<string>()
+/** Types last observed on Haiku without an explicit model. Only a hint for the token budget. */
+const possibleHaikuTypes = new Set<string>()
 let lastPublished = 0
 /** The last-active time this process last stored, so a heartbeat does not rewrite it. */
 let lastActiveKept: number | undefined
@@ -360,14 +360,16 @@ export function register(on: On): void {
     if (resumed !== undefined && gatedResumes.has(resumed)) return next(e)
     const known = resumed === undefined ? undefined : session.agents[resumed]
     const parentDepth = e.parentAgentId ? (session.agents[e.parentAgentId]?.depth ?? 1) : 0
-    // A fork runs on its parent's model; any other agent on the one it names, else its own definition's or its parent's.
-    // A model set by the agent's own definition shows only once it has started, so a type that last ran on Haiku counts as Haiku.
-    const asked = config.haikuExempt && (isHaiku(e.fork ? e.parentModel : e.model) || (!e.fork && e.model === undefined && haikuTypes.has(e.subagentType)))
+    // The same type can inherit different models. Until the result confirms Haiku,
+    // an unspecified model must pass both caps, even if its last run used Haiku.
+    const unspecified = !known && !e.fork && e.model === undefined
+    const asked = config.haikuExempt && isHaiku(e.fork ? e.parentModel : e.model)
     const request = {
       loop,
       depth: known?.depth ?? parentDepth + 1,
       resume: resumed !== undefined,
-      cheap: known?.cheap ?? asked,
+      cheap: known ? known.cheap === true : asked,
+      possibleHaiku: unspecified && config.haikuExempt && possibleHaikuTypes.has(e.subagentType),
       team: await underTeammate($, e.parentAgentId),
     }
     const { verdict, reservedAt } = await agentVerdict($, now, request)
@@ -384,7 +386,7 @@ export function register(on: On): void {
         const kind = e.isTeammate ? 'teammate' : e.workflow ? 'workflow' : e.fork ? 'fork' : 'subagent'
         // The model it runs on is known only now: an agent's own definition may pick Haiku.
         if (!known) cheap = config.haikuExempt && isHaiku(result.model)
-        if (!known && !e.fork && e.model === undefined) haikuTypes[cheap ? 'add' : 'delete'](e.subagentType)
+        if (unspecified) possibleHaikuTypes[cheap ? 'add' : 'delete'](e.subagentType)
         if (known) observeAgentActive(session, started)
         else observeSpawn(session, await $.clock.now(), { agentId: started, kind, depth: request.depth, cheap, ...(e.name ? { name: e.name } : {}) })
       }
