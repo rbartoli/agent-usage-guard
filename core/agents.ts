@@ -236,18 +236,22 @@ export function limitDetail(limit: LimitReading): string {
 }
 
 /** The freshest 5-hour reading on this machine, if it is of the current window and from within `windowMs`. */
-function fiveHourReading(state: SessionState, peers: readonly PeerRecord[], now: number, windowMs: number): LimitReading | undefined {
+export function fiveHourReading(state: SessionState, peers: readonly PeerRecord[], now: number, windowMs: number): LimitReading | undefined {
   const readings = [state.limits.five_hour, ...peers.map((p) => p.limit)].filter(
     (r): r is LimitReading => r?.kind === 'five_hour' && now - r.at < windowMs && (r.resetsAt === undefined || r.resetsAt > now),
   )
   return readings.length === 0 ? undefined : readings.reduce((a, b) => (b.at > a.at ? b : a))
 }
 
+/** Below this, a forecast names no time: of six such windows, three locked out, all over an hour and a half later than it said. */
+const FORECAST_MIN_PERCENT = 50
+
 /** What to say while the 5-hour window burns fast, or undefined while it doesn't. */
 export function burnDetail(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number): string | undefined {
   const burned = burn(state, peers, now, config.windowMs)
   if (!burned) return undefined
-  if (burned.points >= config.burnPercent) {
+  const forecast = burned.fullAt !== undefined && burned.resetsAt !== undefined
+  if (burned.points >= config.burnPercent || (forecast && burned.percent < FORECAST_MIN_PERCENT)) {
     return `the 5-hour window rose ${burned.points} points in the last ${duration(config.windowMs)} (now ${burned.percent}%)`
   }
   if (burned.fullAt === undefined || burned.resetsAt === undefined) return undefined
@@ -263,9 +267,11 @@ export function burnEnds(state: SessionState, peers: readonly PeerRecord[], conf
 }
 
 /**
- * Tells Claude once per session and 5-hour window that it burns fast, where
- * someone could be asked. A question held every agent until its answer, and
- * the answer was nearly always yes; where nobody can answer, the gate refuses.
+ * Tells Claude once per session and 5-hour window that it burns fast, as it
+ * starts an agent, where someone could be asked. Not with a prompt: a session
+ * that starts no agents has nothing to hold back. A question held every agent
+ * until its answer, and the answer was nearly always yes; where nobody can
+ * answer, the gate refuses.
  */
 export function burnNote(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number): string | undefined {
   if (!config.enabled || !state.canAsk || overrideCovers(state, now, 'agents')) return undefined

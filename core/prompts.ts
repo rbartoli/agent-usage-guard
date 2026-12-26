@@ -136,7 +136,8 @@ export function promptNotes(state: SessionState, peers: readonly PeerRecord[], c
 
 /**
  * The notes on pace Claude has not had yet, for the result of a call that
- * started an agent: a prompt the guard sends itself after a compaction carries none.
+ * started an agent. The fast burn is told only here; the week also goes with a
+ * prompt, but one the guard sends itself after a compaction carries none.
  */
 export function agentNotes(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number): string | undefined {
   const notes = [burnNote(state, peers, config, now), paceNote(state, config, now)].filter((n) => n !== undefined)
@@ -144,7 +145,7 @@ export function agentNotes(state: SessionState, peers: readonly PeerRecord[], co
 }
 
 function withNotes(state: SessionState, peers: readonly PeerRecord[], config: Config, now: number, context: number | undefined): Verdict {
-  const notes = [contextWarning(state, config, context), windDown(state, peers, config, now), burnNote(state, peers, config, now), paceNote(state, config, now)].filter((n) => n !== undefined)
+  const notes = [contextWarning(state, config, context), windDown(state, peers, config, now), paceNote(state, config, now)].filter((n) => n !== undefined)
   return notes.length === 0 ? ALLOW : { kind: 'allow', note: notes.join('\n') }
 }
 

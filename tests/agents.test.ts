@@ -516,7 +516,41 @@ describe('plan-window gate', () => {
     await $.session.measure(measure(30) as never)
     await w.clock.advance(5 * MINUTE)
     await $.session.measure(measure(38) as never)
-    expect(w.statuses.at(-1)).toMatch(/^at this pace the 5-hour window fills by \d\d:\d\d, before it resets at \d\d:\d\d \(now 38%\)$/)
+    expect(w.statuses.at(-1)).toBe('the 5-hour window rose 8 points in the last 10 min (now 38%)')
+  })
+
+  test('from half the window used, that pace names the time', async ($, on) => {
+    const w = world(on)
+    await start($, w, true)
+    await $.session.measure(measure(42) as never)
+    await w.clock.advance(5 * MINUTE)
+    await $.session.measure(measure(50) as never)
+    expect(w.statuses.at(-1)).toMatch(/^at this pace the 5-hour window fills by \d\d:\d\d, before it resets at \d\d:\d\d \(now 50%\)$/)
+  })
+
+  test('the journal records the percentage the burn note gives, not the older one this session read', async ($, on) => {
+    const limit = { at: T0 + 4 * MINUTE, kind: 'five_hour', percent: 52, resetsAt: Date.parse('2027-01-15T15:00:00.000Z') }
+    const w = world(on, { store: { 'peer:other-session': { v: 2, at: T0 + 4 * MINUTE, running: 0, starts: [], agentTokens: [], dormantResumes: [], limit } } })
+    await start($, w, true)
+    await $.session.measure(measure(30) as never)
+    await w.clock.advance(5 * MINUTE)
+    expect((await spawn($, w)).agentId).toBeDefined()
+    const call = (await $.tool.call(agentCall)) as Record<string, unknown>
+    expect(call.context).toEqual([expect.stringMatching(/rose 22 points in the last 10 min \(now 52%\)/)])
+    expect(journalRows(w).filter((r) => r.ev === 'note')).toEqual([expect.objectContaining({ rule: 'burn', pct: 52 })])
+  })
+
+  test('a prompt carries no burn note; the next agent start still does', async ($, on) => {
+    const w = world(on)
+    await start($, w, true)
+    await $.session.measure(measure(30) as never)
+    await w.clock.advance(5 * MINUTE)
+    await $.session.measure(measure(52) as never)
+    const sent = (await $.prompt.submit({ text: 'what next?', origin: TYPED } as never)) as Record<string, unknown>
+    expect(sent.context).toBeUndefined()
+    expect(journalRows(w).filter((r) => r.ev === 'note')).toEqual([])
+    const call = (await $.tool.call(agentCall)) as Record<string, unknown>
+    expect(call.context).toEqual([expect.stringMatching(/the 5-hour window rose 22 points/)])
   })
 
   test('a pace that leaves the window short of full at its reset says nothing, and neither does a one-point blip', async ($, on) => {
