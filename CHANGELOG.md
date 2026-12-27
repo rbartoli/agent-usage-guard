@@ -37,6 +37,12 @@
   than chance; the burn rule reads the same spend in points of your own plan.
   Haiku agents skip the running and starts caps, so they keep this one, and so
   does any session without a reading, as with an API key.
+- **Fixed since rc.2: an Opus agent could skip the running and starts limits.**
+  rc.1 and rc.2 let a type that last ran on Haiku skip both, but the same type
+  can inherit Haiku once and Opus the next time, so a fifth Opus agent could
+  start under a limit of four. As in 1.2.2, an agent started without a model is
+  checked against both limits, and its slot and start are given back if it turns
+  out to run on Haiku.
 - **Prompts are no longer lost or reordered around a compaction.** One typed
   while the session compacts is sent after the one before it (a slash command
   still runs first, as Claude Code queues those itself), one that
